@@ -1,0 +1,157 @@
+# Two independent single-GPU vLLM replicas behind an nginx load balancer.
+#
+# Deliberately NOT tensor-parallel (-tp 2): Voxtral Mini is ~9.5 GB and fits one
+# 3090 easily, and these cards have no NVLink and no PCIe P2P (NVIDIA disables it
+# in the GeForce driver), so TP would route every all-reduce through host memory.
+# Two isolated replicas have zero cross-GPU traffic and each gets a full 24 GB.
+
+x-vllm-common: &vllm-common
+  # Local build = official vLLM image + the audio I/O stack it omits.
+  # See Dockerfile; without it the engine fails startup on missing soundfile.
+  image: voxtral-vllm:local
+  build:
+    context: .
+    dockerfile: Dockerfile
+  ipc: host
+  restart: unless-stopped
+  volumes:
+    - ${HOME}/.cache/huggingface:/root/.cache/huggingface
+  environment:
+    - VLLM_MAX_AUDIO_CLIP_FILESIZE_MB=${VLLM_MAX_AUDIO_CLIP_FILESIZE_MB}
+    - VLLM_MAX_AUDIO_DECODE_DURATION_S=${VLLM_MAX_AUDIO_DECODE_DURATION_S}
+    # Empty = no auth (vLLM filters out blank keys). Set it in .env to require
+    # `Authorization: Bearer <key>` on every request.
+    - VLLM_API_KEY=${VLLM_API_KEY}
+    - HF_HUB_ENABLE_HF_TRANSFER=0
+  healthcheck:
+    test: ["CMD", "python3", "-c", "import urllib.request,sys; sys.exit(0) if urllib.request.urlopen('http://localhost:8000/health', timeout=5).status==200 else sys.exit(1)"]
+    interval: 15s
+    timeout: 10s
+    retries: 40
+    start_period: 600s
+
+x-vllm-command: &vllm-command
+  command:
+    - --model=${VOXTRAL_MODEL}
+    - --served-model-name=${SERVED_MODEL_NAME}
+    # Voxtral ships in Mistral's native format; all three flags are required.
+    - --tokenizer_mode=mistral
+    - --config_format=mistral
+    - --load_format=mistral
+    - --max-model-len=${MAX_MODEL_LEN}
+    - --max-num-seqs=${MAX_NUM_SEQS}
+    - --max-num-batched-tokens=${MAX_NUM_BATCHED_TOKENS}
+    # Sets the KV pool directly. Note this *overrides* --gpu-memory-utilization,
+    # so that flag is intentionally not passed.
+    - --kv-cache-memory-bytes=${KV_CACHE_MEMORY_BYTES}
+    - --mm-processor-cache-gb=${MM_PROCESSOR_CACHE_GB}
+    - --limit-mm-per-prompt={"audio":${LIMIT_AUDIO}}
+    # FP8 GEMM kernel selection. "auto" picks vLLM's `humming` JIT backend, whose
+    # NVRTC compile is flaky on sm_86 (cold start can fail; it self-heals on
+    # restart). "marlin" is the long-established Ampere path. See README.
+    - --kernel-config={"linear_backend":"${LINEAR_BACKEND}"}
+    - --host=0.0.0.0
+    - --port=8000
+
+services:
+  voxtral-0:
+    <<: [*vllm-common, *vllm-command]
+    container_name: voxtral-0
+    # No published ports. The gateway reaches it over the compose network, so
+    # port 8000 on the gateway is the only way in.
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["0"]
+              capabilities: [gpu]
+
+  # Opt-in second replica on GPU 1: `make up-dual`.
+  voxtral-1:
+    <<: [*vllm-common, *vllm-command]
+    container_name: voxtral-1
+    profiles: ["dual"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["1"]
+              capabilities: [gpu]
+
+  # Voxtral 4B TTS on the SAME card as voxtral-0. Starts by default.
+  #
+  # Different image on purpose. TTS is not a single model but a two-stage
+  # pipeline (stage 0: 3.4B Ministral backbone + 390M flow-matching acoustic
+  # transformer; stage 1: 300M neural codec decoder), which plain vLLM cannot
+  # run. vLLM-Omni is the official multi-stage engine and ships Voxtral as a
+  # registered pipeline, so no custom image is needed here.
+  voxtral-tts:
+    image: vllm/vllm-omni:v0.28.0
+    container_name: voxtral-tts
+    # Unlike vllm/vllm-openai, this image declares NO entrypoint, so without
+    # this the flags below get exec'd as the program name and the container
+    # dies with 'stat --model=...: no such file or directory'.
+    entrypoint: ["vllm", "serve"]
+    # Required: the two stages hand audio chunks to each other through
+    # /dev/shm. Without this the shared-memory connector has ~64 MB to work
+    # with and stalls under concurrency.
+    ipc: host
+    restart: unless-stopped
+    volumes:
+      - ${HOME}/.cache/huggingface:/root/.cache/huggingface
+    environment:
+      - VLLM_API_KEY=${VLLM_API_KEY}
+      - HF_HUB_ENABLE_HF_TRANSFER=0
+    command:
+      - --model=${VOXTRAL_TTS_MODEL}
+      - --served-model-name=${TTS_SERVED_MODEL_NAME}
+      # Selects the multi-stage pipeline engine. Without it vLLM tries to load
+      # Voxtral TTS as a plain causal LM and dies on the missing
+      # 'acoustic_transformer' module.
+      - --omni
+      # NOT passed, deliberately:
+      #   --tokenizer_mode/--config_format/--load_format : already set to
+      #     `mistral` per-stage in the bundled vllm_omni/deploy/voxtral_tts.yaml,
+      #     which is auto-discovered from the model name.
+      #   --gpu-memory-utilization : silently ignored in --omni mode. The YAML
+      #     merge is left-to-right so per-stage YAML always wins. The fix
+      #     (vllm-omni PR #2516) was closed unmerged. Use --stage-overrides,
+      #     which lands in a separate `stage_N_key` namespace and does survive.
+      #   --dtype : stage 1's codec hard-codes bf16. Forcing float16 crashes the
+      #     server with "expected scalar type BFloat16 but found Half".
+      #
+      # The single memory dial for this service. Stock YAML asks for 0.8 of the
+      # card for stage 0, which is why every published run reports ~19-20 GiB
+      # on a 24 GB card — that is elective KV cache, not a floor. Weights are
+      # only ~7.6 GiB (stage 0) + ~0.6 GiB (stage 1). See README "Sizing TTS".
+      - --stage-overrides={"0":{"gpu_memory_utilization":${TTS_STAGE0_GMU},"max_model_len":${TTS_MAX_MODEL_LEN},"max_num_seqs":${TTS_MAX_NUM_SEQS}},"1":{"gpu_memory_utilization":${TTS_STAGE1_GMU},"max_num_seqs":${TTS_MAX_NUM_SEQS}}}
+      - --host=0.0.0.0
+      - --port=8000
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["0"]
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; sys.exit(0) if urllib.request.urlopen('http://localhost:8000/health', timeout=5).status==200 else sys.exit(1)"]
+      interval: 15s
+      timeout: 10s
+      retries: 60
+      # Two stages to initialise and an 8 GB checkpoint to pull on first run.
+      start_period: 900s
+
+  gateway:
+    image: nginx:1.27-alpine
+    container_name: voxtral-gateway
+    restart: unless-stopped
+    ports:
+      - "${GATEWAY_PORT}:8000"
+    volumes:
+      - ./nginx/${NGINX_CONF}:/etc/nginx/nginx.conf:ro
+    depends_on:
+      voxtral-0:
+        condition: service_healthy

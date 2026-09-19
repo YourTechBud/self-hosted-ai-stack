@@ -1,0 +1,24 @@
+# Client-side tooling only. Nothing here runs the models — the servers live in
+# Docker (see docker-compose.yml). This exists so the scripts in scripts/ have a
+# pinned, project-local environment instead of whatever happens to be in the
+# global interpreter.
+#
+#   uv run scripts/speak.py "hello"     # uv builds .venv on first use
+#   make bench-tts                      # the Makefile wraps the same thing
+#
+# `package = false` tells uv this is a plain script collection, not a library to
+# build and install into its own venv.
+[project]
+name = "voxtral-server"
+version = "0"
+description = "Client scripts and benchmarks for the local Voxtral STT + TTS servers."
+requires-python = ">=3.12"
+dependencies = [
+    "openai>=1.40",     # transcribe.py, and anything speaking OpenAI protocol
+    "requests>=2.31",   # both benchmarks; needed for streaming byte-level timing
+    "soundfile>=0.12",  # decode the WAV bodies TTS returns, to measure duration
+    "numpy>=2.0",       # soundfile dependency, pinned major to match
+]
+
+[tool.uv]
+package = false
