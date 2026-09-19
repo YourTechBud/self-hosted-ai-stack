@@ -1,9 +1,8 @@
 """Shared helper: find the API key without making the caller export anything.
 
-The server requires `Authorization: Bearer <key>` whenever VLLM_API_KEY is set
-in .env. The Makefile exports it, but `uv run scripts/speak.py ...` typed
-directly into a shell would not have it — so fall back to reading .env, which
-is the single source of truth for this project anyway.
+.env is the single source of truth for this project, so fall back to reading it
+directly. That way `uv run scripts/speak.py ...` typed into a shell works the
+same as going through make.
 """
 import os
 from pathlib import Path

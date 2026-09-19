@@ -8,9 +8,6 @@ the inverse of the convention Mistral's model card uses.
     uv run scripts/bench_tts.py --concurrency 1 2 3 5
     uv run scripts/bench_tts.py --text long --concurrency 5 --requests 10
     uv run scripts/bench_tts.py --stream        # adds time-to-first-audio
-
-Nobody has published a 3090 number for this model, so this script exists to
-produce one rather than trust an estimate.
 """
 import argparse
 import io
