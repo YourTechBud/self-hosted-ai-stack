@@ -1,0 +1,1703 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voxtral Playground</title>
+<meta name="description" content="Playground for the self-hosted Voxtral text-to-speech server: every voice, every format, streaming, WebSocket and batch.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%238b7cff'/%3E%3Cpath d='M7 16h2M11 11v10M15 8v16M19 12v8M23 14v4' stroke='white' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  /* ------------------------------------------------------------------ tokens */
+  :root {
+    --bg: #0b0d12;
+    --bg-2: #0f1218;
+    --surface: #141821;
+    --surface-2: #1a1f2a;
+    --surface-3: #212736;
+    --border: rgba(255,255,255,.075);
+    --border-strong: rgba(255,255,255,.14);
+    --text: #e8eaf0;
+    --text-2: #a4aab8;
+    --text-3: #6b7280;
+    --accent: #8b7cff;
+    --accent-2: #b3a8ff;
+    --accent-ink: #0b0d12;
+    --accent-soft: rgba(139,124,255,.14);
+    --live: #2dd4bf;
+    --live-soft: rgba(45,212,191,.14);
+    --warn: #fbbf24;
+    --warn-soft: rgba(251,191,36,.14);
+    --danger: #f87171;
+    --danger-soft: rgba(248,113,113,.14);
+    --ok: #4ade80;
+    --wave: #8b7cff;
+    --wave-dim: rgba(139,124,255,.28);
+    --shadow: 0 1px 0 rgba(255,255,255,.03) inset, 0 12px 40px -20px rgba(0,0,0,.6);
+    --radius: 16px;
+    --radius-sm: 10px;
+    --font: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    color-scheme: dark;
+  }
+  :root[data-theme="light"] {
+    --bg: #f4f5f9;
+    --bg-2: #eef0f5;
+    --surface: #ffffff;
+    --surface-2: #f6f7fb;
+    --surface-3: #eceef4;
+    --border: rgba(15,18,30,.08);
+    --border-strong: rgba(15,18,30,.16);
+    --text: #14171f;
+    --text-2: #4b5160;
+    --text-3: #8a90a0;
+    --accent: #6a5cf5;
+    --accent-2: #5347d8;
+    --accent-ink: #ffffff;
+    --accent-soft: rgba(106,92,245,.12);
+    --live: #0d9488;
+    --live-soft: rgba(13,148,136,.12);
+    --warn: #b45309;
+    --warn-soft: rgba(180,83,9,.12);
+    --danger: #dc2626;
+    --danger-soft: rgba(220,38,38,.1);
+    --ok: #16a34a;
+    --wave: #6a5cf5;
+    --wave-dim: rgba(106,92,245,.3);
+    --shadow: 0 1px 2px rgba(15,18,30,.04), 0 12px 40px -24px rgba(15,18,30,.25);
+    color-scheme: light;
+  }
+
+  /* ------------------------------------------------------------------ base */
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.5 var(--font);
+    -webkit-font-smoothing: antialiased;
+    background-image:
+      radial-gradient(1200px 600px at 10% -10%, var(--accent-soft), transparent 60%),
+      radial-gradient(900px 500px at 100% 0%, var(--live-soft), transparent 55%);
+    background-attachment: fixed;
+  }
+  a { color: var(--accent-2); text-decoration: none; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  button:disabled { cursor: not-allowed; opacity: .55; }
+  code, kbd, .mono { font-family: var(--mono); font-size: 12px; }
+  kbd {
+    padding: 1px 6px; border-radius: 6px;
+    background: var(--surface-3); border: 1px solid var(--border-strong);
+    color: var(--text-2); font-size: 11px;
+  }
+  ::selection { background: var(--accent-soft); }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb { background: var(--surface-3); border-radius: 8px; border: 2px solid transparent; background-clip: padding-box; }
+  ::-webkit-scrollbar-track { background: transparent; }
+
+  /* ------------------------------------------------------------------ topbar */
+  .topbar {
+    position: sticky; top: 0; z-index: 20;
+    display: flex; align-items: center; gap: 14px;
+    padding: 12px 20px;
+    background: color-mix(in srgb, var(--bg) 78%, transparent);
+    backdrop-filter: blur(14px) saturate(140%);
+    border-bottom: 1px solid var(--border);
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; letter-spacing: -.01em; }
+  .brand .mark {
+    width: 30px; height: 30px; border-radius: 9px;
+    background: linear-gradient(135deg, var(--accent), var(--live));
+    display: grid; place-items: center; color: #fff;
+    box-shadow: 0 6px 20px -8px var(--accent);
+  }
+  .brand .sub { color: var(--text-3); font-weight: 500; }
+  .status {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 6px 12px; border-radius: 999px;
+    border: 1px solid var(--border); background: var(--surface);
+    color: var(--text-2); font-size: 12.5px; cursor: pointer;
+  }
+  .status { white-space: nowrap; max-width: 46vw; overflow: hidden; text-overflow: ellipsis; }
+  .status #statusText { overflow: hidden; text-overflow: ellipsis; }
+  .status .dot { width: 8px; flex: none; height: 8px; border-radius: 50%; background: var(--text-3); box-shadow: 0 0 0 3px transparent; transition: .3s; }
+  .status[data-state="ok"] .dot { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 25%, transparent); }
+  .status[data-state="error"] .dot { background: var(--danger); box-shadow: 0 0 0 3px var(--danger-soft); }
+  .status[data-state="busy"] .dot { background: var(--warn); animation: pulse 1.2s infinite; }
+  @keyframes pulse { 50% { opacity: .35; } }
+  .topbar .spacer { flex: 1; }
+  .icon-btn {
+    width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center;
+    background: var(--surface); border: 1px solid var(--border); color: var(--text-2);
+    transition: .15s;
+  }
+  .icon-btn:hover { border-color: var(--border-strong); color: var(--text); background: var(--surface-2); }
+  .icon-btn svg { width: 18px; height: 18px; }
+
+  /* ------------------------------------------------------------------ layout */
+  .layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 340px;
+    grid-template-areas: "compose voices" "output output";
+    gap: 18px;
+    max-width: 1320px;
+    margin: 0 auto;
+    padding: 22px 20px 80px;
+  }
+  .compose { grid-area: compose; display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+  .voices-col { grid-area: voices; min-width: 0; }
+  .output { grid-area: output; display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+  @media (max-width: 1040px) {
+    .layout { grid-template-columns: 1fr; grid-template-areas: "compose" "voices" "output"; }
+  }
+  @media (max-width: 640px) {
+    .layout { padding: 16px 16px 60px; gap: 14px; }
+    .topbar { padding: 10px 16px; }
+    .brand .sub { display: none; }
+    .card-head { padding: 12px 14px 0; } .card-body { padding: 12px 14px 14px; }
+  }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+  }
+  .card-head {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    padding: 14px 18px 0;
+  }
+  .card-head h2 { margin: 0; font-size: 13px; font-weight: 600; letter-spacing: .02em; text-transform: uppercase; color: var(--text-2); }
+  .card-head .spacer { flex: 1; }
+  .card-body { padding: 14px 18px 18px; }
+
+  /* ------------------------------------------------------------------ text */
+  textarea#text {
+    width: 100%; min-height: 168px; resize: vertical;
+    padding: 14px 16px; border-radius: var(--radius-sm);
+    background: var(--surface-2); border: 1px solid var(--border);
+    color: var(--text); font-size: 15.5px; line-height: 1.6;
+    outline: none; transition: border-color .15s, box-shadow .15s;
+  }
+  textarea#text:focus { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
+  textarea#text::placeholder { color: var(--text-3); }
+  .text-meta { display: flex; gap: 14px; align-items: center; margin-top: 10px; color: var(--text-3); font-size: 12.5px; flex-wrap: wrap; }
+  .text-meta .spacer { flex: 1; }
+  .text-meta .mono { font-size: 12px; }
+  .text-meta .estimate { color: var(--text-2); }
+
+  .btn {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 8px 14px; border-radius: 10px; font-weight: 500;
+    background: var(--surface-2); border: 1px solid var(--border);
+    color: var(--text); transition: .15s; white-space: nowrap;
+  }
+  .btn:hover:not(:disabled) { border-color: var(--border-strong); background: var(--surface-3); }
+  .btn.sm { padding: 5px 10px; font-size: 12.5px; border-radius: 8px; }
+  .btn.ghost { background: transparent; border-color: transparent; color: var(--text-2); }
+  .btn.ghost:hover:not(:disabled) { background: var(--surface-2); color: var(--text); border-color: transparent; }
+  .btn.primary {
+    background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 70%, var(--live)));
+    border-color: transparent; color: #fff;
+    padding: 12px 22px; font-size: 15px; font-weight: 600; border-radius: 12px;
+    box-shadow: 0 10px 30px -12px var(--accent);
+  }
+  .btn.primary:hover:not(:disabled) { filter: brightness(1.08); transform: translateY(-1px); }
+  .btn.primary kbd { background: rgba(255,255,255,.18); border-color: rgba(255,255,255,.25); color: #fff; }
+  .btn.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, transparent); background: var(--danger-soft); }
+  .btn svg { width: 16px; height: 16px; }
+  .btn.primary svg { width: 18px; height: 18px; }
+
+  /* dropdown menu for samples */
+  .menu { position: relative; }
+  .menu-list {
+    position: absolute; right: 0; top: calc(100% + 6px); z-index: 30;
+    min-width: 220px; padding: 6px;
+    background: var(--surface); border: 1px solid var(--border-strong); border-radius: 12px;
+    box-shadow: 0 20px 50px -20px rgba(0,0,0,.6);
+    display: none;
+  }
+  .menu.open .menu-list { display: block; }
+  .menu-list button {
+    display: flex; width: 100%; gap: 10px; align-items: center; text-align: left;
+    padding: 8px 10px; border-radius: 8px; background: transparent; border: 0; color: var(--text);
+  }
+  .menu-list button:hover { background: var(--surface-2); }
+  .menu-list .flag { width: 30px; text-align: center; }
+  .menu-list .lang { flex: 1; }
+  .menu-list .hint { color: var(--text-3); font-size: 11.5px; }
+
+  /* ------------------------------------------------------------------ mode tabs */
+  .tabs {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px;
+    padding: 4px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--border);
+  }
+  .tab {
+    padding: 9px 10px; border-radius: 9px; border: 0; background: transparent;
+    color: var(--text-2); font-weight: 500; display: flex; flex-direction: column; align-items: center; gap: 2px;
+    transition: .15s;
+  }
+  .tab small { font-size: 11px; color: var(--text-3); font-weight: 400; }
+  .tab:hover { color: var(--text); }
+  .tab[aria-selected="true"] { background: var(--surface); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,.25); }
+  .tab[aria-selected="true"] small { color: var(--text-2); }
+  .mode-desc { margin: 12px 2px 0; color: var(--text-2); font-size: 13px; }
+  .mode-desc code { background: var(--surface-2); padding: 1px 6px; border-radius: 6px; border: 1px solid var(--border); }
+
+  .controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px 18px; margin-top: 16px; }
+  .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .field label { font-size: 12px; font-weight: 500; color: var(--text-2); display: flex; align-items: center; gap: 6px; }
+  .field label .val { margin-left: auto; font-family: var(--mono); font-size: 11.5px; color: var(--text-3); }
+  .field .hint { font-size: 11.5px; color: var(--text-3); line-height: 1.4; }
+  .field[hidden] { display: none; }
+  select, input[type="text"], input[type="number"], input[type="password"], input[type="url"] {
+    width: 100%; padding: 8px 10px; border-radius: 9px;
+    background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
+    outline: none; transition: border-color .15s, box-shadow .15s;
+  }
+  select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  select:disabled, input:disabled { opacity: .5; }
+  select { appearance: none; -webkit-appearance: none; padding-right: 30px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238a90a0' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat; background-position: right 10px center; }
+  input[type="range"] { width: 100%; accent-color: var(--accent); }
+  .seg { display: inline-flex; padding: 3px; border-radius: 9px; background: var(--surface-2); border: 1px solid var(--border); }
+  .seg button { padding: 5px 10px; border-radius: 7px; border: 0; background: transparent; color: var(--text-2); font-size: 12.5px; font-weight: 500; }
+  .seg button[aria-pressed="true"] { background: var(--surface); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,.25); }
+  .check { display: flex; align-items: center; gap: 8px; padding: 8px 0; color: var(--text); font-size: 13px; }
+  .check input { accent-color: var(--accent); width: 15px; height: 15px; }
+  .choices { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip-btn { padding: 6px 11px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); color: var(--text-2); font-size: 12.5px; font-weight: 500; }
+  .chip-btn[aria-pressed="true"] { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 50%, transparent); color: var(--text); }
+  .chip-btn:disabled { text-decoration: line-through; }
+
+  details.adv { margin-top: 16px; border-top: 1px solid var(--border); padding-top: 12px; }
+  details.adv summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 8px; color: var(--text-2); font-weight: 500; font-size: 13px; user-select: none; }
+  details.adv summary::-webkit-details-marker { display: none; }
+  details.adv summary .chev { transition: transform .2s; }
+  details.adv[open] summary .chev { transform: rotate(90deg); }
+  details.adv summary .badge { margin-left: auto; }
+  .adv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px 18px; margin-top: 14px; }
+  .adv-section { grid-column: 1 / -1; font-size: 11.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--text-3); font-weight: 600; margin-top: 4px; }
+  .adv-section:first-child { margin-top: 0; }
+  .unsupported { margin-top: 16px; padding: 12px 14px; border-radius: var(--radius-sm); background: var(--warn-soft); border: 1px solid color-mix(in srgb, var(--warn) 30%, transparent); font-size: 12.5px; color: var(--text-2); }
+  .unsupported strong { color: var(--text); font-weight: 600; }
+  .unsupported ul { margin: 6px 0 0; padding-left: 18px; }
+  .unsupported li { margin: 2px 0; }
+
+  .badge { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 500; background: var(--surface-3); color: var(--text-2); border: 1px solid var(--border); }
+  .badge.accent { background: var(--accent-soft); color: var(--accent-2); border-color: transparent; }
+  .badge.live { background: var(--live-soft); color: var(--live); border-color: transparent; }
+  .badge.warn { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
+  .badge.danger { background: var(--danger-soft); color: var(--danger); border-color: transparent; }
+  .lc { display: inline-grid; place-items: center; min-width: 26px; height: 18px; padding: 0 5px; border-radius: 6px; font-family: var(--mono); font-size: 10.5px; font-weight: 600; letter-spacing: .04em; background: var(--accent-soft); color: var(--accent-2); vertical-align: middle; }
+
+  .actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .actions .note { color: var(--text-3); font-size: 12.5px; }
+  .actions .progress { display: none; align-items: center; gap: 10px; color: var(--text-2); font-size: 13px; }
+  .actions.running .progress { display: inline-flex; }
+  .actions .spinner { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--border-strong); border-top-color: var(--accent); animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* request preview */
+  details.req summary { cursor: pointer; list-style: none; padding: 14px 18px; display: flex; align-items: center; gap: 10px; color: var(--text-2); font-weight: 600; font-size: 13px; text-transform: uppercase; letter-spacing: .02em; user-select: none; }
+  details.req summary::-webkit-details-marker { display: none; }
+  details.req summary .spacer { flex: 1; }
+  details.req .req-body { padding: 0 18px 18px; display: grid; gap: 12px; }
+  pre.code {
+    margin: 0; padding: 12px 14px; border-radius: var(--radius-sm);
+    background: var(--bg-2); border: 1px solid var(--border);
+    font-family: var(--mono); font-size: 12px; line-height: 1.55; color: var(--text-2);
+    overflow: auto; max-height: 300px; white-space: pre-wrap; word-break: break-word;
+  }
+  pre.code .k { color: var(--accent-2); }
+  pre.code .s { color: var(--live); }
+  pre.code .n { color: var(--warn); }
+  .code-head { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-3); font-weight: 500; }
+  .code-head .spacer { flex: 1; }
+
+  /* ------------------------------------------------------------------ voices */
+  .voices-panel { position: sticky; top: 76px; max-height: calc(100vh - 96px); display: flex; flex-direction: column; }
+  @media (max-width: 1040px) { .voices-panel { position: static; max-height: min(70vh, 640px); } }
+  .voices-panel .card-body { padding: 12px 10px 10px; overflow: auto; flex: 1; min-height: 0; }
+  .search { position: relative; margin: 12px 18px 0; }
+  .search input { padding-left: 32px; }
+  .search svg { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); width: 15px; height: 15px; color: var(--text-3); }
+  .voice-filters { display: flex; gap: 6px; padding: 10px 18px 0; flex-wrap: wrap; }
+  .vgroup { margin: 6px 0 2px; }
+  .vgroup-title { display: flex; align-items: center; gap: 8px; padding: 8px 8px 4px; font-size: 11.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--text-3); }
+  .vgroup-title .flag { font-size: 14px; }
+  .voice {
+    display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
+    padding: 8px 10px; border-radius: 10px; border: 1px solid transparent; background: transparent; color: var(--text);
+    transition: .12s;
+  }
+  .voice:hover { background: var(--surface-2); }
+  .voice[aria-pressed="true"] { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+  .voice .avatar {
+    width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; flex: none;
+    background: var(--surface-3); font-size: 15px;
+  }
+  .voice .avatar.f { background: linear-gradient(135deg, rgba(244,114,182,.35), rgba(139,124,255,.35)); }
+  .voice .avatar.m { background: linear-gradient(135deg, rgba(56,189,248,.35), rgba(45,212,191,.35)); }
+  .voice .meta { flex: 1; min-width: 0; }
+  .voice .name { font-weight: 500; font-size: 13.5px; display: flex; align-items: center; gap: 6px; }
+  .voice .id { font-family: var(--mono); font-size: 11px; color: var(--text-3); }
+  .voice .preview {
+    width: 28px; height: 28px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface);
+    display: grid; place-items: center; color: var(--text-2); opacity: 0; transition: .12s; flex: none;
+  }
+  .voice:hover .preview, .voice .preview.busy { opacity: 1; }
+  .voice .preview:hover { color: var(--text); border-color: var(--border-strong); }
+  .voice .preview svg { width: 13px; height: 13px; }
+  .voice .preview.busy { animation: pulse 1s infinite; }
+  .voice input[type="checkbox"] { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; flex: none; }
+  .voices-panel .count { color: var(--text-3); font-weight: 400; margin-left: 4px; }
+  .voices-empty { padding: 24px 12px; text-align: center; color: var(--text-3); font-size: 13px; }
+
+  /* ------------------------------------------------------------------ output */
+  .hero { padding: 18px; }
+  .hero-top { display: flex; align-items: flex-start; gap: 14px; flex-wrap: wrap; }
+  .hero-title { flex: 1; min-width: 200px; }
+  .hero-title .voice-line { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 15px; flex-wrap: wrap; }
+  .hero-title .snippet { color: var(--text-2); font-size: 13px; margin-top: 4px; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .hero-actions { display: flex; gap: 8px; align-items: center; }
+  .wave-wrap { position: relative; margin-top: 14px; height: 120px; border-radius: var(--radius-sm); background: var(--bg-2); border: 1px solid var(--border); overflow: hidden; cursor: pointer; }
+  .wave-wrap canvas { width: 100%; height: 100%; display: block; }
+  .wave-wrap .empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--text-3); font-size: 13px; pointer-events: none; }
+  .wave-wrap .live-tag { position: absolute; top: 8px; right: 10px; }
+  .transport { display: flex; align-items: center; gap: 12px; margin-top: 12px; flex-wrap: wrap; }
+  .play-btn {
+    width: 44px; height: 44px; border-radius: 50%; border: 0; display: grid; place-items: center; color: #fff;
+    background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 70%, var(--live)));
+    box-shadow: 0 8px 24px -10px var(--accent); transition: .15s; flex: none;
+  }
+  .play-btn:hover:not(:disabled) { transform: scale(1.04); }
+  .play-btn svg { width: 18px; height: 18px; }
+  .time { font-family: var(--mono); font-size: 12.5px; color: var(--text-2); min-width: 92px; }
+  .metrics { display: flex; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+  .metric { display: inline-flex; flex-direction: column; padding: 6px 10px; border-radius: 9px; background: var(--surface-2); border: 1px solid var(--border); min-width: 74px; }
+  .metric .l { font-size: 10.5px; letter-spacing: .05em; text-transform: uppercase; color: var(--text-3); font-weight: 600; }
+  .metric .v { font-family: var(--mono); font-size: 13px; color: var(--text); }
+  .metric.hl .v { color: var(--live); }
+  .hero .error { margin-top: 12px; padding: 10px 12px; border-radius: 9px; background: var(--danger-soft); color: var(--danger); font-family: var(--mono); font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+
+  .history-list { display: flex; flex-direction: column; }
+  .history-list:empty::after { content: "Generations will appear here."; display: block; padding: 22px; text-align: center; color: var(--text-3); font-size: 13px; }
+  .hitem { display: grid; grid-template-columns: 36px minmax(0,1fr) auto; gap: 12px; align-items: center; padding: 12px 18px; border-top: 1px solid var(--border); cursor: pointer; transition: background .12s; }
+  .hitem:hover { background: var(--surface-2); }
+  .hitem[aria-current="true"] { background: var(--accent-soft); }
+  .hitem .hplay { width: 36px; height: 36px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); display: grid; place-items: center; color: var(--text-2); }
+  .hitem .hplay svg { width: 14px; height: 14px; }
+  .hitem .hplay:hover { color: var(--text); border-color: var(--border-strong); }
+  .hitem .hmain { min-width: 0; }
+  .hitem .hline { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-weight: 500; font-size: 13.5px; }
+  .hitem .htext { color: var(--text-2); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+  .hitem .hstats { display: flex; gap: 10px; font-family: var(--mono); font-size: 11.5px; color: var(--text-3); margin-top: 4px; flex-wrap: wrap; }
+  .hitem .hstats b { color: var(--text-2); font-weight: 500; }
+  .hitem .hmini { width: 120px; height: 34px; display: block; }
+  .hitem .hright { display: flex; align-items: center; gap: 8px; }
+  .hitem.err .hline { color: var(--danger); }
+  @media (max-width: 640px) { .hitem .hmini { display: none; } }
+
+  /* ------------------------------------------------------------------ dialog */
+  dialog {
+    border: 1px solid var(--border-strong); border-radius: 18px; padding: 0;
+    background: var(--surface); color: var(--text); width: min(520px, calc(100vw - 32px));
+    box-shadow: 0 40px 100px -30px rgba(0,0,0,.7);
+  }
+  dialog::backdrop { background: rgba(0,0,0,.5); backdrop-filter: blur(4px); }
+  dialog .dhead { padding: 18px 22px 0; display: flex; align-items: center; gap: 10px; }
+  dialog .dhead h3 { margin: 0; font-size: 16px; }
+  dialog .dbody { padding: 16px 22px 22px; display: grid; gap: 14px; }
+  dialog .dfoot { display: flex; gap: 10px; justify-content: flex-end; padding: 0 22px 20px; }
+  .pw { position: relative; }
+  .pw button { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); padding: 3px 8px; border-radius: 6px; background: var(--surface-3); border: 1px solid var(--border); color: var(--text-2); font-size: 11px; }
+
+  /* ------------------------------------------------------------------ toast */
+  .toasts { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 8px; z-index: 50; pointer-events: none; }
+  .toast {
+    padding: 10px 14px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border-strong);
+    box-shadow: 0 20px 50px -20px rgba(0,0,0,.6); font-size: 13px; max-width: min(560px, calc(100vw - 32px));
+    animation: rise .2s ease-out; pointer-events: auto;
+  }
+  .toast.error { border-color: color-mix(in srgb, var(--danger) 50%, transparent); color: var(--danger); }
+  .toast.ok { border-color: color-mix(in srgb, var(--ok) 50%, transparent); }
+  @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
+
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="mark" aria-hidden="true">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M4 12h1M8 8v8M12 5v14M16 9v6M20 11v2"/></svg>
+    </span>
+    Voxtral <span class="sub">Playground</span>
+  </div>
+  <button class="status" id="status" data-state="idle" title="Click to reconnect"><span class="dot"></span><span id="statusText">Connecting…</span></button>
+  <div class="spacer"></div>
+  <button class="icon-btn" id="themeBtn" title="Toggle theme" aria-label="Toggle theme">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+  </button>
+  <button class="icon-btn" id="settingsBtn" title="Connection settings" aria-label="Settings">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+  </button>
+</header>
+
+<main class="layout">
+  <!-- ============================================================ compose -->
+  <section class="compose">
+    <div class="card">
+      <div class="card-head">
+        <h2>Text</h2>
+        <span class="badge" id="langBadge" title="Language of the selected voice"><span class="lc">EN</span> English</span>
+        <div class="spacer"></div>
+        <div class="menu" id="sampleMenu">
+          <button class="btn sm" id="sampleBtn">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 4-4m-4 4-4-4M5 21h14"/></svg>
+            Insert sample
+          </button>
+          <div class="menu-list" id="sampleList"></div>
+        </div>
+        <button class="btn sm ghost" id="clearBtn">Clear</button>
+      </div>
+      <div class="card-body">
+        <textarea id="text" placeholder="Type anything. Numbers, punctuation and questions all matter to prosody. In Batch mode, each line becomes its own item." spellcheck="true"></textarea>
+        <div class="text-meta">
+          <span><span class="mono" id="charCount">0</span> characters</span>
+          <span class="estimate" id="estimate"></span>
+          <span class="spacer"></span>
+          <span id="batchHint" class="hidden"><span class="mono" id="lineCount">0</span> items</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-body" style="padding-top:16px">
+        <div class="tabs" role="tablist" id="tabs">
+          <button class="tab" role="tab" data-mode="generate" aria-selected="true">Generate<small>one request</small></button>
+          <button class="tab" role="tab" data-mode="stream" aria-selected="false">Stream<small>HTTP chunks</small></button>
+          <button class="tab" role="tab" data-mode="ws" aria-selected="false">WebSocket<small>incremental text</small></button>
+          <button class="tab" role="tab" data-mode="batch" aria-selected="false">Batch<small>many at once</small></button>
+        </div>
+        <p class="mode-desc" id="modeDesc"></p>
+
+        <div class="controls">
+          <div class="field" id="fFormat">
+            <label for="format">Format</label>
+            <select id="format">
+              <option value="wav">WAV · 24 kHz 16-bit</option>
+              <option value="mp3">MP3 · 64 kbps</option>
+              <option value="flac">FLAC · lossless</option>
+              <option value="opus">Opus · Ogg</option>
+              <option value="pcm">PCM · raw s16le</option>
+            </select>
+            <span class="hint" id="formatHint"></span>
+          </div>
+          <div class="field" id="fSpeed">
+            <label for="speed">Speed <span class="val" id="speedVal">1.00×</span></label>
+            <input type="range" id="speed" min="0.25" max="4" step="0.05" value="1">
+            <span class="hint" id="speedHint">0.25× – 4×. Applied when the audio is encoded, so it is not available while streaming.</span>
+          </div>
+          <div class="field" id="fTransport">
+            <label>Transport</label>
+            <div class="seg" id="transport">
+              <button data-v="audio" aria-pressed="true">Raw bytes</button>
+              <button data-v="sse" aria-pressed="false">SSE events</button>
+            </div>
+            <span class="hint" id="transportHint">Raw bytes: <code>stream_format: "audio"</code>, <code>response_format: "pcm"</code>. SSE: base64 <code>speech.audio.delta</code> events plus token usage on <code>speech.audio.done</code>.</span>
+          </div>
+          <div class="field" id="fWsDelivery">
+            <label>Delivery</label>
+            <div class="seg" id="wsDelivery">
+              <button data-v="progressive" aria-pressed="true">Progressive PCM</button>
+              <button data-v="whole" aria-pressed="false">Whole file</button>
+            </div>
+            <span class="hint">Progressive sends PCM frames as they decode (<code>stream_audio: true</code>). Whole file returns one encoded blob per utterance in any format.</span>
+          </div>
+          <div class="field" id="fSimulate">
+            <label>Text feed</label>
+            <div class="seg" id="simulate">
+              <button data-v="words" aria-pressed="true">Word by word</button>
+              <button data-v="once" aria-pressed="false">All at once</button>
+            </div>
+            <span class="hint">Word by word sends <code>input.text</code> per word with a short delay, the way an LLM would, then <code>input.done</code>.</span>
+          </div>
+          <div class="field" id="fBatchSplit">
+            <label>Items</label>
+            <div class="seg" id="batchSplit">
+              <button data-v="lines" aria-pressed="true">One per line</button>
+              <button data-v="compare" aria-pressed="false">Compare voices</button>
+            </div>
+            <span class="hint" id="batchSplitHint">Each non-empty line is one item, all in the selected voice.</span>
+          </div>
+          <div class="field" id="fLive">
+            <label>Live playback</label>
+            <label class="check"><input type="checkbox" id="livePlay" checked> Play chunks as they arrive</label>
+            <span class="hint">Scheduled through the Web Audio API so you hear the real time-to-first-audio.</span>
+          </div>
+          <div class="field" id="fTrim">
+            <label for="trim">Trim start <span class="val" id="trimVal">0 ms</span></label>
+            <input type="range" id="trim" min="0" max="800" step="25" value="0">
+            <span class="hint">Client-side. The model emits 200–600 ms of noise before speech (upstream defect). Applies to WAV and PCM.</span>
+          </div>
+        </div>
+
+        <details class="adv" id="adv">
+          <summary>
+            <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>
+            Advanced parameters
+            <span class="badge" id="advBadge">defaults</span>
+          </summary>
+          <div class="adv-grid">
+            <div class="adv-section">Sampling · <code>extra_params</code> on stage 0</div>
+            <div class="field"><label for="temperature">temperature</label><input type="number" id="temperature" step="0.05" min="0" max="2" placeholder="0.0"><span class="hint">Default 0 (greedy on the text backbone).</span></div>
+            <div class="field"><label for="top_p">top_p</label><input type="number" id="top_p" step="0.05" min="0" max="1" placeholder="1.0"></div>
+            <div class="field"><label for="top_k">top_k</label><input type="number" id="top_k" step="1" min="-1" placeholder="-1"><span class="hint">-1 disables.</span></div>
+            <div class="field"><label for="cfg_alpha">cfg_alpha</label><input type="number" id="cfg_alpha" step="0.05" min="0" max="5" placeholder="1.2"><span class="hint">Classifier-free guidance on the acoustic stage. 1 = off.</span></div>
+            <div class="adv-section">Limits and chunking</div>
+            <div class="field"><label for="max_new_tokens">max_new_tokens</label><input type="number" id="max_new_tokens" step="1" min="1" max="4096" placeholder="2048"><span class="hint">1–4096 codec frames, ~12.5 per second of audio.</span></div>
+            <div class="field"><label for="initial_codec_chunk_frames">initial_codec_chunk_frames</label><input type="number" id="initial_codec_chunk_frames" step="1" min="0" placeholder="dynamic"><span class="hint">Size of the first streamed chunk. Smaller = earlier first audio.</span></div>
+            <div class="field"><label for="seed">seed <span class="badge warn" title="This checkpoint ignores it; identical requests still differ">ignored upstream</span></label><input type="number" id="seed" step="1" placeholder="none"><span class="hint">Sent as-is so you can verify for yourself.</span></div>
+          </div>
+          <div class="unsupported">
+            <strong>In the API, not in this checkpoint.</strong> Voxtral-4B-TTS ships without its speaker encoder, so these parts of the schema return errors or are ignored:
+            <ul>
+              <li><code>ref_audio</code> / <code>ref_text</code> voice cloning, and <code>POST /v1/audio/voices</code> uploads → 400.</li>
+              <li><code>instructions</code>, <code>language</code>, <code>task_type</code> → accepted, unused (Qwen3-TTS fields).</li>
+              <li><code>word_timestamps</code> → needs the server started with <code>--forced-aligner</code>.</li>
+            </ul>
+          </div>
+        </details>
+      </div>
+    </div>
+
+    <div class="actions" id="actions">
+      <button class="btn primary" id="speakBtn">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M4 12h1M8 8v8M12 5v14M16 9v6M20 11v2"/></svg>
+        <span id="speakLabel">Speak</span>
+        <kbd id="kbdHint">⌘↵</kbd>
+      </button>
+      <button class="btn danger hidden" id="cancelBtn">Cancel</button>
+      <span class="progress"><span class="spinner"></span><span id="progressText">Requesting…</span></span>
+      <span class="note" id="actionNote"></span>
+    </div>
+
+    <details class="card req" id="reqDetails">
+      <summary>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>
+        Request
+        <span class="badge mono" id="reqEndpoint">POST /v1/audio/speech</span>
+        <span class="spacer"></span>
+      </summary>
+      <div class="req-body">
+        <div>
+          <div class="code-head">Body <span class="spacer"></span><button class="btn sm ghost" data-copy="reqJson">Copy JSON</button></div>
+          <pre class="code" id="reqJson"></pre>
+        </div>
+        <div>
+          <div class="code-head">curl <span class="spacer"></span><button class="btn sm ghost" data-copy="reqCurl">Copy</button></div>
+          <pre class="code" id="reqCurl"></pre>
+        </div>
+      </div>
+    </details>
+  </section>
+
+  <!-- ============================================================ voices -->
+  <div class="voices-col"><aside class="voices-panel card">
+    <div class="card-head">
+      <h2>Voices <span class="count" id="voiceCount"></span></h2>
+      <div class="spacer"></div>
+      <span class="badge live hidden" id="compareBadge">multi-select</span>
+    </div>
+    <div class="search">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input type="text" id="voiceSearch" placeholder="Search voices or languages">
+    </div>
+    <div class="voice-filters" id="voiceFilters">
+      <button class="chip-btn" data-f="all" aria-pressed="true">All</button>
+      <button class="chip-btn" data-f="female" aria-pressed="false">Female</button>
+      <button class="chip-btn" data-f="male" aria-pressed="false">Male</button>
+    </div>
+    <div class="card-body" id="voiceList"><div class="voices-empty">Loading voices…</div></div>
+  </aside></div>
+
+  <!-- ============================================================ output -->
+  <section class="output">
+    <div class="card hero" id="hero">
+      <div class="hero-top">
+        <div class="hero-title">
+          <div class="voice-line" id="heroVoice"><span style="color:var(--text-3);font-weight:500">Nothing generated yet</span></div>
+          <div class="snippet" id="heroText">Pick a voice, type something, and press Speak.</div>
+        </div>
+        <div class="hero-actions">
+          <button class="btn sm" id="heroJson" disabled>Request JSON</button>
+          <button class="btn sm" id="heroDownload" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 4-4m-4 4-4-4M5 21h14"/></svg>
+            Download
+          </button>
+        </div>
+      </div>
+      <div class="wave-wrap" id="waveWrap">
+        <canvas id="wave"></canvas>
+        <div class="empty" id="waveEmpty">Waveform</div>
+        <span class="badge live live-tag hidden" id="liveTag">● live</span>
+      </div>
+      <div class="transport">
+        <button class="play-btn" id="playBtn" disabled aria-label="Play">
+          <svg id="playIcon" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+        </button>
+        <span class="time" id="timeLabel">0:00 / 0:00</span>
+        <div class="metrics" id="metrics"></div>
+      </div>
+      <pre class="error hidden" id="heroError"></pre>
+      <pre class="code hidden" id="heroJsonBox" style="margin-top:12px"></pre>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>History</h2>
+        <span class="count" id="historyCount" style="color:var(--text-3)"></span>
+        <div class="spacer"></div>
+        <button class="btn sm ghost" id="clearHistory">Clear</button>
+      </div>
+      <div class="history-list" id="history" style="margin-top:12px"></div>
+    </div>
+  </section>
+</main>
+
+<!-- ============================================================ settings -->
+<dialog id="settings">
+  <div class="dhead">
+    <h3>Connection</h3>
+    <span class="badge" id="originBadge"></span>
+  </div>
+  <div class="dbody">
+    <div class="field">
+      <label for="baseUrl">Gateway base URL</label>
+      <input type="url" id="baseUrl" placeholder="same origin">
+      <span class="hint">Leave empty when this page is served by the gateway itself. Set it when opening the file directly, e.g. <code>http://localhost:8000</code> (the gateway then needs CORS).</span>
+    </div>
+    <div class="field">
+      <label for="apiKey">API key</label>
+      <div class="pw"><input type="password" id="apiKey" placeholder="VLLM_API_KEY from .env, blank if unset" autocomplete="off"><button type="button" id="revealKey">show</button></div>
+      <span class="hint">Sent as <code>Authorization: Bearer</code>. Stored only in this browser's localStorage. For the WebSocket it travels as <code>?api_key=</code>, which the gateway turns back into the header.</span>
+    </div>
+    <div class="field">
+      <label for="model">Model name</label>
+      <input type="text" id="model" placeholder="voxtral-tts">
+      <span class="hint"><code>TTS_SERVED_MODEL_NAME</code> in .env.</span>
+    </div>
+  </div>
+  <div class="dfoot">
+    <button class="btn" id="settingsCancel">Cancel</button>
+    <button class="btn primary" id="settingsSave" style="padding:9px 18px;font-size:14px">Save &amp; reconnect</button>
+  </div>
+</dialog>
+
+<div class="toasts" id="toasts"></div>
+
+<script>
+'use strict';
+/* =====================================================================
+   Voxtral playground. Single file, no build step. Talks to the gateway
+   (nginx on :8000) which fronts vLLM-Omni's speech API:
+
+     POST /v1/audio/speech          generate / stream (raw or SSE)
+     POST /v1/audio/speech/batch    many items, base64 results + usage
+     WS   /v1/audio/speech/stream   incremental text, binary audio frames
+     GET  /v1/audio/voices          preset list
+   ===================================================================== */
+
+const SAMPLE_RATE = 24000;
+const FRAMES_PER_SEC = 12.5;          // codec frames per second of audio
+const CHARS_PER_SEC = 16;             // rough estimate from docs/tts.md benchmarks
+
+const LANGS = {
+  en: { name: 'English',    code: 'EN' },
+  ar: { name: 'Arabic',     code: 'AR' },
+  de: { name: 'German',     code: 'DE' },
+  es: { name: 'Spanish',    code: 'ES' },
+  fr: { name: 'French',     code: 'FR' },
+  hi: { name: 'Hindi',      code: 'HI' },
+  it: { name: 'Italian',    code: 'IT' },
+  nl: { name: 'Dutch',      code: 'NL' },
+  pt: { name: 'Portuguese', code: 'PT' },
+  xx: { name: 'Other',      code: '∗' },
+};
+const lc = (lang) => `<span class="lc">${LANGS[lang].code}</span>`;
+const LANG_ORDER = ['en', 'fr', 'de', 'es', 'it', 'pt', 'nl', 'hi', 'ar', 'xx'];
+
+const SAMPLES = {
+  en: "Good evening, and welcome aboard. We're cruising at 36,000 feet, about 40 minutes ahead of schedule. Could I ask you to keep your seatbelt fastened? Thank you, and enjoy the flight.",
+  fr: "Bonsoir à tous. Le train partira de la voie 7 à 18h45, avec environ dix minutes de retard. Pourriez-vous vérifier vos billets ? Merci, et bon voyage.",
+  de: "Guten Abend. Der Zug fährt heute von Gleis 7, und zwar um 18:45 Uhr. Haben Sie Ihre Fahrkarten dabei? Vielen Dank, und gute Reise.",
+  es: "Buenas tardes. El vuelo 214 con destino a Madrid saldrá por la puerta 12 en unos veinte minutos. ¿Tienen todos su tarjeta de embarque? Gracias, y buen viaje.",
+  it: "Buonasera a tutti. Il treno per Milano parte dal binario 7 alle 18:45, con circa dieci minuti di ritardo. Avete i biglietti? Grazie, e buon viaggio.",
+  pt: "Boa noite. O comboio para Lisboa parte da linha 7 às 18:45, com cerca de dez minutos de atraso. Têm os bilhetes convosco? Obrigado, e boa viagem.",
+  nl: "Goedenavond allemaal. De trein naar Amsterdam vertrekt van spoor 7 om 18:45, met ongeveer tien minuten vertraging. Heeft u uw kaartje bij de hand? Dank u wel, en goede reis.",
+  hi: "नमस्ते और स्वागत है। दिल्ली जाने वाली ट्रेन प्लेटफ़ॉर्म सात से शाम छह बजकर पैंतालीस मिनट पर रवाना होगी। क्या आपके पास टिकट है? धन्यवाद, और आपकी यात्रा शुभ हो।",
+  ar: "مساء الخير، وأهلاً بكم. ستنطلق الرحلة إلى الرياض من البوابة الثانية عشرة بعد عشرين دقيقة تقريباً. هل تحملون بطاقات الصعود؟ شكراً لكم، ورحلة سعيدة.",
+};
+
+/* ------------------------------------------------------------------ state */
+const LS = {
+  get(k, d) { try { const v = localStorage.getItem('vx:' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('vx:' + k, JSON.stringify(v)); } catch {} },
+};
+
+const state = {
+  baseUrl: LS.get('baseUrl', ''),
+  apiKey: LS.get('apiKey', ''),
+  model: LS.get('model', 'voxtral-tts'),
+  voices: [],
+  uploaded: [],
+  voice: LS.get('voice', 'casual_female'),
+  mode: LS.get('mode', 'generate'),
+  format: LS.get('format', 'wav'),
+  speed: 1,
+  transport: 'audio',
+  wsDelivery: 'progressive',
+  simulate: 'words',
+  batchSplit: 'lines',
+  compareVoices: new Set(LS.get('compareVoices', ['casual_female', 'casual_male', 'neutral_female'])),
+  livePlay: true,
+  trimMs: LS.get('trimMs', 0),
+  voiceFilter: 'all',
+  voiceQuery: '',
+  running: false,
+  job: null,            // { abort() }
+  results: [],          // newest first
+  current: null,        // selected result
+};
+
+const $ = (id) => document.getElementById(id);
+const el = {
+  text: $('text'), charCount: $('charCount'), estimate: $('estimate'), lineCount: $('lineCount'), batchHint: $('batchHint'),
+  langBadge: $('langBadge'), sampleMenu: $('sampleMenu'), sampleBtn: $('sampleBtn'), sampleList: $('sampleList'), clearBtn: $('clearBtn'),
+  tabs: $('tabs'), modeDesc: $('modeDesc'),
+  format: $('format'), formatHint: $('formatHint'), speed: $('speed'), speedVal: $('speedVal'), speedHint: $('speedHint'),
+  transport: $('transport'), wsDelivery: $('wsDelivery'), simulate: $('simulate'), batchSplit: $('batchSplit'), batchSplitHint: $('batchSplitHint'),
+  livePlay: $('livePlay'), trim: $('trim'), trimVal: $('trimVal'),
+  fFormat: $('fFormat'), fSpeed: $('fSpeed'), fTransport: $('fTransport'), fWsDelivery: $('fWsDelivery'), fSimulate: $('fSimulate'), fBatchSplit: $('fBatchSplit'), fLive: $('fLive'), fTrim: $('fTrim'),
+  adv: $('adv'), advBadge: $('advBadge'),
+  temperature: $('temperature'), top_p: $('top_p'), top_k: $('top_k'), cfg_alpha: $('cfg_alpha'),
+  max_new_tokens: $('max_new_tokens'), initial_codec_chunk_frames: $('initial_codec_chunk_frames'), seed: $('seed'),
+  actions: $('actions'), speakBtn: $('speakBtn'), speakLabel: $('speakLabel'), cancelBtn: $('cancelBtn'), progressText: $('progressText'), actionNote: $('actionNote'),
+  reqEndpoint: $('reqEndpoint'), reqJson: $('reqJson'), reqCurl: $('reqCurl'),
+  voiceList: $('voiceList'), voiceCount: $('voiceCount'), voiceSearch: $('voiceSearch'), voiceFilters: $('voiceFilters'), compareBadge: $('compareBadge'),
+  heroVoice: $('heroVoice'), heroText: $('heroText'), heroJson: $('heroJson'), heroDownload: $('heroDownload'), heroError: $('heroError'), heroJsonBox: $('heroJsonBox'),
+  waveWrap: $('waveWrap'), wave: $('wave'), waveEmpty: $('waveEmpty'), liveTag: $('liveTag'),
+  playBtn: $('playBtn'), playIcon: $('playIcon'), timeLabel: $('timeLabel'), metrics: $('metrics'),
+  history: $('history'), historyCount: $('historyCount'), clearHistory: $('clearHistory'),
+  status: $('status'), statusText: $('statusText'), themeBtn: $('themeBtn'), settingsBtn: $('settingsBtn'),
+  settings: $('settings'), baseUrl: $('baseUrl'), apiKey: $('apiKey'), model: $('model'), revealKey: $('revealKey'), settingsCancel: $('settingsCancel'), settingsSave: $('settingsSave'), originBadge: $('originBadge'),
+  toasts: $('toasts'),
+};
+
+/* ------------------------------------------------------------------ utils */
+function toast(msg, kind = '') {
+  const t = document.createElement('div');
+  t.className = 'toast ' + kind;
+  t.textContent = msg;
+  el.toasts.appendChild(t);
+  setTimeout(() => { t.style.opacity = '0'; t.style.transition = 'opacity .3s'; setTimeout(() => t.remove(), 300); }, kind === 'error' ? 6000 : 2800);
+}
+function fmtTime(s) { if (!isFinite(s)) s = 0; const m = Math.floor(s / 60), r = Math.floor(s % 60); return `${m}:${String(r).padStart(2, '0')}`; }
+function fmtMs(ms) { return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(2)} s`; }
+function fmtBytes(b) { return b < 1024 ? `${b} B` : b < 1048576 ? `${(b / 1024).toFixed(1)} KB` : `${(b / 1048576).toFixed(2)} MB`; }
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function numOrNull(input) { const v = input.value.trim(); if (v === '') return null; const n = Number(v); return Number.isFinite(n) ? n : null; }
+function base() {
+  if (state.baseUrl) return state.baseUrl.replace(/\/+$/, '');
+  if (location.protocol === 'file:') return 'http://localhost:8000';
+  return location.origin;
+}
+function wsBase() { return base().replace(/^http/, 'ws'); }
+function authHeaders(json = true) {
+  const h = {};
+  if (json) h['Content-Type'] = 'application/json';
+  if (state.apiKey) h['Authorization'] = 'Bearer ' + state.apiKey;
+  return h;
+}
+async function errorFrom(res) {
+  let msg = `${res.status} ${res.statusText}`;
+  try {
+    const t = await res.text();
+    try {
+      const j = JSON.parse(t);
+      msg = j?.error?.message || j?.detail || j?.error || j?.message || t;
+      if (typeof msg !== 'string') msg = JSON.stringify(msg);
+    } catch { if (t) msg = t.slice(0, 600); }
+  } catch {}
+  return new Error(`HTTP ${res.status}: ${msg}`);
+}
+function highlightJson(s) {
+  // Tokenise the raw text, escape each piece afterwards: escaping first would
+  // turn ' into &#39; and the number rule would then split the entity.
+  const re = /("(?:\\.|[^"\\])*")(\s*:)?|(-?\b\d+(?:\.\d+)?\b)|\b(true|false|null)\b/g;
+  let out = '', last = 0, m;
+  while ((m = re.exec(s))) {
+    out += esc(s.slice(last, m.index)); last = re.lastIndex;
+    const [, str, colon, num, lit] = m;
+    if (str) out += colon ? `<span class="k">${esc(str)}</span>${colon}` : `<span class="s">${esc(str)}</span>`;
+    else out += `<span class="n">${esc(num ?? lit)}</span>`;
+  }
+  return out + esc(s.slice(last));
+}
+
+/* ------------------------------------------------------------------ voices */
+function parseVoice(name) {
+  let m;
+  if ((m = /^(neutral|casual|cheerful)_(male|female)$/.exec(name))) {
+    return { id: name, lang: 'en', gender: m[2], style: m[1], label: cap(m[1]) };
+  }
+  if ((m = /^([a-z]{2})_(male|female)$/.exec(name)) && LANGS[m[1]]) {
+    return { id: name, lang: m[1], gender: m[2], style: null, label: LANGS[m[1]].name };
+  }
+  if (name === 'default') return { id: name, lang: 'xx', gender: null, style: 'alias', label: 'Default', note: 'alias' };
+  return { id: name, lang: 'xx', gender: null, style: null, label: name };
+}
+function cap(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
+function voiceInfo(id) { return state.voices.find(v => v.id === id) || parseVoice(id); }
+function voiceLang(id) { return voiceInfo(id).lang; }
+
+function renderVoices() {
+  const q = state.voiceQuery.trim().toLowerCase();
+  const f = state.voiceFilter;
+  const compare = state.mode === 'batch' && state.batchSplit === 'compare';
+  const groups = new Map();
+  for (const v of state.voices) {
+    if (f !== 'all' && v.gender !== f) continue;
+    if (q && !(`${v.id} ${v.label} ${LANGS[v.lang].name} ${v.gender || ''}`.toLowerCase().includes(q))) continue;
+    if (!groups.has(v.lang)) groups.set(v.lang, []);
+    groups.get(v.lang).push(v);
+  }
+  const parts = [];
+  for (const lang of LANG_ORDER) {
+    const vs = groups.get(lang);
+    if (!vs) continue;
+    const L = LANGS[lang];
+    parts.push(`<div class="vgroup"><div class="vgroup-title">${lc(lang)}${esc(L.name)}<span class="count" style="color:var(--text-3);font-weight:400">${vs.length}</span></div>`);
+    for (const v of vs) {
+      const selected = compare ? state.compareVoices.has(v.id) : state.voice === v.id;
+      const g = v.gender === 'female' ? 'f' : v.gender === 'male' ? 'm' : '';
+      const icon = v.gender === 'female' ? '♀' : v.gender === 'male' ? '♂' : '∗';
+      const sub = v.gender ? `${cap(v.gender)}` : (v.note || '');
+      parts.push(`
+        <button class="voice" role="option" data-voice="${esc(v.id)}" aria-pressed="${selected}">
+          ${compare ? `<input type="checkbox" tabindex="-1" ${selected ? 'checked' : ''}>` : ''}
+          <span class="avatar ${g}">${icon}</span>
+          <span class="meta">
+            <span class="name">${esc(v.label)}${v.style === 'alias' ? ' <span class="badge">alias</span>' : ''}</span>
+            <span class="id">${esc(v.id)}${sub ? ' · ' + esc(sub) : ''}</span>
+          </span>
+          <span class="preview" data-preview="${esc(v.id)}" title="Preview this voice">
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+          </span>
+        </button>`);
+    }
+    parts.push('</div>');
+  }
+  if (state.uploaded.length) {
+    parts.push(`<div class="vgroup"><div class="vgroup-title"><span class="lc">UP</span>Uploaded<span class="count" style="color:var(--text-3);font-weight:400">${state.uploaded.length}</span></div>`);
+    for (const id of state.uploaded) {
+      const selected = compare ? state.compareVoices.has(id) : state.voice === id;
+      parts.push(`<button class="voice" data-voice="${esc(id)}" aria-pressed="${selected}"><span class="avatar">∗</span><span class="meta"><span class="name">${esc(id)}</span><span class="id">uploaded</span></span></button>`);
+    }
+    parts.push('</div>');
+  }
+  el.voiceList.innerHTML = parts.length ? parts.join('') : '<div class="voices-empty">No voices match.</div>';
+  el.compareBadge.classList.toggle('hidden', !compare);
+}
+
+el.voiceList.addEventListener('click', (e) => {
+  const prev = e.target.closest('[data-preview]');
+  if (prev) { e.stopPropagation(); previewVoice(prev.dataset.preview, prev); return; }
+  const btn = e.target.closest('.voice');
+  if (!btn) return;
+  const id = btn.dataset.voice;
+  if (state.mode === 'batch' && state.batchSplit === 'compare') {
+    if (state.compareVoices.has(id)) state.compareVoices.delete(id); else state.compareVoices.add(id);
+    LS.set('compareVoices', [...state.compareVoices]);
+  } else {
+    state.voice = id; LS.set('voice', id);
+  }
+  renderVoices(); syncUI();
+});
+el.voiceSearch.addEventListener('input', () => { state.voiceQuery = el.voiceSearch.value; renderVoices(); });
+el.voiceFilters.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-f]'); if (!b) return;
+  state.voiceFilter = b.dataset.f;
+  el.voiceFilters.querySelectorAll('[data-f]').forEach(x => x.setAttribute('aria-pressed', x === b));
+  renderVoices();
+});
+
+async function previewVoice(id, node) {
+  if (node.classList.contains('busy')) return;
+  node.classList.add('busy');
+  const lang = voiceLang(id);
+  const text = (SAMPLES[lang] || SAMPLES.en).split(/(?<=[.!?।؟])\s/)[0];
+  try {
+    const res = await fetch(base() + '/v1/audio/speech', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ model: state.model, input: text, voice: id, response_format: 'wav' }) });
+    if (!res.ok) throw await errorFrom(res);
+    const buf = await res.arrayBuffer();
+    const { samples } = decodeWavBytes(new Uint8Array(buf), state.trimMs);
+    previewPlayer.play(samples);
+  } catch (e) { toast(e.message, 'error'); }
+  finally { node.classList.remove('busy'); }
+}
+
+/* ------------------------------------------------------------------ audio plumbing */
+let audioCtx = null;
+function ctx() { if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: SAMPLE_RATE }); if (audioCtx.state === 'suspended') audioCtx.resume(); return audioCtx; }
+
+function int16ToFloat(bytes) {
+  // bytes: Uint8Array, even length, little-endian s16
+  const n = bytes.byteLength >> 1;
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, n * 2);
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) out[i] = dv.getInt16(i * 2, true) / 32768;
+  return out;
+}
+function floatToWav(samples, sr = SAMPLE_RATE) {
+  const buf = new ArrayBuffer(44 + samples.length * 2);
+  const dv = new DataView(buf);
+  const w = (o, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(o + i, s.charCodeAt(i)); };
+  w(0, 'RIFF'); dv.setUint32(4, 36 + samples.length * 2, true); w(8, 'WAVE');
+  w(12, 'fmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+  dv.setUint32(24, sr, true); dv.setUint32(28, sr * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+  w(36, 'data'); dv.setUint32(40, samples.length * 2, true);
+  for (let i = 0; i < samples.length; i++) { const s = Math.max(-1, Math.min(1, samples[i])); dv.setInt16(44 + i * 2, s < 0 ? s * 32768 : s * 32767, true); }
+  return new Blob([buf], { type: 'audio/wav' });
+}
+function findWavData(bytes) {
+  // Returns offset of PCM payload inside a RIFF/WAVE header, or 0 if none.
+  if (bytes.length < 12 || String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]) !== 'RIFF') return 0;
+  let o = 12;
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  while (o + 8 <= bytes.length) {
+    const tag = String.fromCharCode(bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]);
+    const size = dv.getUint32(o + 4, true);
+    if (tag === 'data') return o + 8;
+    o += 8 + size + (size & 1);
+  }
+  return 0;
+}
+function decodeWavBytes(bytes, trimMs = 0) {
+  const off = findWavData(bytes);
+  let pcm = bytes.subarray(off, off + ((bytes.length - off) & ~1));
+  const cut = Math.round(SAMPLE_RATE * trimMs / 1000) * 2;
+  if (cut > 0) pcm = pcm.subarray(Math.min(cut, pcm.length));
+  return { samples: int16ToFloat(pcm) };
+}
+async function decodeEncoded(arrayBuffer) {
+  const ab = await ctx().decodeAudioData(arrayBuffer.slice(0));
+  return { samples: ab.getChannelData(0), sampleRate: ab.sampleRate, duration: ab.duration };
+}
+
+/* Progressive PCM sink: accumulates float samples, schedules them for playback
+   as they arrive, and drives the live waveform. */
+class StreamSink {
+  constructor({ live, trimMs, onProgress }) {
+    this.live = live; this.trimSamples = Math.round(SAMPLE_RATE * trimMs / 1000);
+    this.chunks = []; this.total = 0; this.leftover = new Uint8Array(0);
+    this.nextTime = 0; this.onProgress = onProgress; this.sources = [];
+    this.stopped = false;
+  }
+  pushBytes(bytes) {
+    let b = bytes;
+    if (this.leftover.length) { const m = new Uint8Array(this.leftover.length + bytes.length); m.set(this.leftover); m.set(bytes, this.leftover.length); b = m; }
+    const even = b.length & ~1;
+    this.leftover = b.subarray(even);
+    if (!even) return;
+    let f = int16ToFloat(b.subarray(0, even));
+    if (this.trimSamples > 0) { const k = Math.min(this.trimSamples, f.length); this.trimSamples -= k; f = f.subarray(k); if (!f.length) return; }
+    this.pushFloat(f);
+  }
+  pushFloat(f) {
+    this.chunks.push(f); this.total += f.length;
+    if (this.live && !this.stopped) {
+      const c = ctx();
+      const buf = c.createBuffer(1, f.length, SAMPLE_RATE);
+      buf.copyToChannel(f, 0);
+      const src = c.createBufferSource(); src.buffer = buf; src.connect(c.destination);
+      const t = Math.max(c.currentTime + 0.03, this.nextTime);
+      src.start(t); this.nextTime = t + buf.duration; this.sources.push(src);
+    }
+    this.onProgress?.(this);
+  }
+  samples() { const out = new Float32Array(this.total); let o = 0; for (const c of this.chunks) { out.set(c, o); o += c.length; } return out; }
+  stop() { this.stopped = true; for (const s of this.sources) { try { s.stop(); } catch {} } this.sources = []; }
+  playbackRemaining() { return this.live ? Math.max(0, this.nextTime - ctx().currentTime) : 0; }
+}
+
+/* A tiny one-shot player for voice previews. */
+const previewPlayer = {
+  src: null,
+  play(samples) {
+    this.stop();
+    const c = ctx(); const buf = c.createBuffer(1, samples.length, SAMPLE_RATE); buf.copyToChannel(samples, 0);
+    const s = c.createBufferSource(); s.buffer = buf; s.connect(c.destination); s.start(); this.src = s;
+  },
+  stop() { try { this.src?.stop(); } catch {} this.src = null; },
+};
+
+/* ------------------------------------------------------------------ waveform */
+const wave = {
+  peaks: null, dpr: 1, playhead: 0, duration: 0,
+  resize() {
+    const r = el.waveWrap.getBoundingClientRect();
+    this.dpr = window.devicePixelRatio || 1;
+    el.wave.width = Math.max(1, Math.round(r.width * this.dpr)); el.wave.height = Math.max(1, Math.round(r.height * this.dpr));
+    this.draw();
+  },
+  setSamples(samples, duration) {
+    this.duration = duration ?? (samples.length / SAMPLE_RATE);
+    const cols = Math.max(1, Math.floor(el.wave.width / (3 * this.dpr)));
+    const per = Math.max(1, Math.floor(samples.length / cols));
+    const peaks = new Float32Array(cols);
+    for (let i = 0; i < cols; i++) {
+      let max = 0; const s = i * per, e = Math.min(samples.length, s + per);
+      for (let j = s; j < e; j++) { const a = Math.abs(samples[j]); if (a > max) max = a; }
+      peaks[i] = max;
+    }
+    this.peaks = samples.length ? peaks : null;
+    el.waveEmpty.classList.toggle('hidden', !!this.peaks);
+    this.draw();
+  },
+  setLive(sink, expectedSec) {
+    // While streaming, scale the x-axis to the expected total so the wave grows left to right.
+    const samples = sink.samples();
+    const total = Math.max(samples.length, Math.round(expectedSec * SAMPLE_RATE));
+    const cols = Math.max(1, Math.floor(el.wave.width / (3 * this.dpr)));
+    const per = Math.max(1, Math.floor(total / cols));
+    const peaks = new Float32Array(cols);
+    for (let i = 0; i < cols; i++) {
+      let max = 0; const s = i * per, e = Math.min(samples.length, s + per);
+      for (let j = s; j < e; j++) { const a = Math.abs(samples[j]); if (a > max) max = a; }
+      peaks[i] = s < samples.length ? Math.max(max, 0.02) : 0;
+    }
+    this.peaks = peaks; this.duration = total / SAMPLE_RATE;
+    el.waveEmpty.classList.add('hidden');
+    this.draw();
+  },
+  clear() { this.peaks = null; this.playhead = 0; this.duration = 0; el.waveEmpty.classList.remove('hidden'); this.draw(); },
+  draw() {
+    const c = el.wave.getContext('2d'); const W = el.wave.width, H = el.wave.height;
+    c.clearRect(0, 0, W, H);
+    if (!this.peaks) return;
+    const cs = getComputedStyle(document.documentElement);
+    const col = cs.getPropertyValue('--wave').trim(), dim = cs.getPropertyValue('--wave-dim').trim();
+    const n = this.peaks.length, bw = W / n, mid = H / 2;
+    const ph = this.duration ? (this.playhead / this.duration) * n : 0;
+    for (let i = 0; i < n; i++) {
+      const h = Math.max(2 * this.dpr, this.peaks[i] * (H * 0.86));
+      c.fillStyle = i < ph ? col : dim;
+      const x = i * bw + bw * 0.2, w = Math.max(1, bw * 0.6);
+      c.beginPath(); c.roundRect(x, mid - h / 2, w, h, w / 2); c.fill();
+    }
+    if (this.duration && this.playhead > 0) {
+      c.fillStyle = col; c.fillRect(ph * bw, 0, Math.max(1, 1.5 * this.dpr), H);
+    }
+  },
+};
+new ResizeObserver(() => wave.resize()).observe(el.waveWrap);
+
+/* ------------------------------------------------------------------ hero player */
+const audioEl = new Audio();
+let rafId = 0;
+function tick() {
+  if (state.current?.samples && !audioEl.paused) {
+    wave.playhead = audioEl.currentTime; wave.draw();
+    el.timeLabel.textContent = `${fmtTime(audioEl.currentTime)} / ${fmtTime(state.current.duration)}`;
+  }
+  rafId = requestAnimationFrame(tick);
+}
+audioEl.addEventListener('play', () => { el.playIcon.innerHTML = '<path d="M6 5h4v14H6zM14 5h4v14h-4z"/>'; });
+audioEl.addEventListener('pause', () => { el.playIcon.innerHTML = '<path d="M8 5v14l11-7z"/>'; });
+audioEl.addEventListener('ended', () => { wave.playhead = 0; wave.draw(); el.timeLabel.textContent = `0:00 / ${fmtTime(state.current?.duration || 0)}`; });
+el.playBtn.addEventListener('click', () => { if (!state.current?.url) return; previewPlayer.stop(); if (audioEl.paused) audioEl.play(); else audioEl.pause(); });
+el.waveWrap.addEventListener('click', (e) => {
+  if (!state.current?.url || !state.current.duration) return;
+  const r = el.waveWrap.getBoundingClientRect();
+  audioEl.currentTime = ((e.clientX - r.left) / r.width) * state.current.duration;
+  wave.playhead = audioEl.currentTime; wave.draw();
+  if (audioEl.paused) audioEl.play();
+});
+el.heroDownload.addEventListener('click', () => { const r = state.current; if (!r?.url) return; const a = document.createElement('a'); a.href = r.url; a.download = r.filename; a.click(); });
+el.heroJson.addEventListener('click', () => {
+  el.heroJsonBox.classList.toggle('hidden');
+  if (!el.heroJsonBox.classList.contains('hidden')) el.heroJsonBox.innerHTML = highlightJson(JSON.stringify(state.current.request, null, 2));
+});
+requestAnimationFrame(tick);
+
+function showResult(r, { autoplay = false } = {}) {
+  state.current = r;
+  audioEl.pause();
+  el.heroJsonBox.classList.add('hidden');
+  const v = voiceInfo(r.voice);
+  el.heroVoice.innerHTML = `${lc(v.lang)} ${esc(v.label)}${v.gender ? ' · ' + cap(v.gender) : ''} <span class="badge accent">${esc(r.modeLabel)}</span> <span class="badge">${esc(r.format)}</span>${r.trimMs ? `<span class="badge">trim ${r.trimMs} ms</span>` : ''}${r.speed && r.speed !== 1 ? `<span class="badge">${r.speed}×</span>` : ''}`;
+  el.heroText.textContent = r.text;
+  el.heroError.classList.toggle('hidden', !r.error);
+  el.heroError.textContent = r.error || '';
+  el.heroDownload.disabled = !r.url; el.heroJson.disabled = !r.request; el.playBtn.disabled = !r.url;
+  el.liveTag.classList.add('hidden');
+  if (r.samples) { wave.playhead = 0; wave.setSamples(r.samples, r.duration); } else wave.clear();
+  el.timeLabel.textContent = `0:00 / ${fmtTime(r.duration || 0)}`;
+  renderMetrics(r);
+  if (r.url) { audioEl.src = r.url; if (autoplay) audioEl.play().catch(() => {}); }
+  for (const n of el.history.children) n.setAttribute('aria-current', n.dataset.id === r.id);
+}
+function renderMetrics(r) {
+  const m = [];
+  if (r.duration) m.push(['audio', `${r.duration.toFixed(2)} s`]);
+  if (r.ttfa != null) m.push(['first audio', fmtMs(r.ttfa), 'hl']);
+  if (r.wall != null) m.push(['wall', fmtMs(r.wall)]);
+  if (r.duration && r.wall) m.push(['realtime', `${(r.duration / (r.wall / 1000)).toFixed(1)}×`]);
+  if (r.chars) m.push(['chars', r.chars]);
+  if (r.tokens != null) m.push(['out tokens', r.tokens]);
+  if (r.bytes) m.push(['size', fmtBytes(r.bytes)]);
+  if (r.chunks) m.push(['chunks', r.chunks]);
+  el.metrics.innerHTML = m.map(([l, v, c]) => `<span class="metric ${c || ''}"><span class="l">${l}</span><span class="v">${v}</span></span>`).join('');
+}
+
+/* ------------------------------------------------------------------ history */
+function addResult(r) {
+  r.id = r.id || ('r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6));
+  state.results.unshift(r);
+  el.history.insertAdjacentHTML('afterbegin', historyRow(r));
+  el.historyCount.textContent = state.results.length;
+  return r;
+}
+function updateResult(r) {
+  const node = el.history.querySelector(`[data-id="${r.id}"]`);
+  if (node) node.outerHTML = historyRow(r);
+  const n2 = el.history.querySelector(`[data-id="${r.id}"]`);
+  if (n2 && r.samples) drawMini(n2.querySelector('canvas'), r.samples);
+  if (state.current?.id === r.id) showResult(r);
+}
+function historyRow(r) {
+  const v = voiceInfo(r.voice);
+  const stats = [];
+  if (r.duration) stats.push(`<b>${r.duration.toFixed(1)} s</b>`);
+  if (r.ttfa != null) stats.push(`ttfa <b>${fmtMs(r.ttfa)}</b>`);
+  if (r.wall != null) stats.push(`wall <b>${fmtMs(r.wall)}</b>`);
+  if (r.tokens != null) stats.push(`<b>${r.tokens}</b> tok`);
+  return `<div class="hitem ${r.error && r.error !== 'Cancelled' ? 'err' : ''}" data-id="${r.id}" aria-current="${state.current?.id === r.id}">
+    <button class="hplay" data-play="${r.id}" ${r.url ? '' : 'disabled'} aria-label="Play"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></button>
+    <div class="hmain">
+      <div class="hline">${lc(v.lang)} ${esc(v.label)}${v.gender ? ' · ' + cap(v.gender) : ''} <span class="badge">${esc(r.modeLabel)}</span><span class="badge">${esc(r.format)}</span>${r.pending ? '<span class="badge live">running</span>' : ''}${r.error === 'Cancelled' ? '<span class="badge warn">cancelled</span>' : r.error ? '<span class="badge danger">error</span>' : ''}</div>
+      <div class="htext">${esc(r.text)}</div>
+      <div class="hstats">${stats.join('<span>·</span>')}</div>
+    </div>
+    <div class="hright"><canvas class="hmini" width="240" height="68"></canvas><button class="btn sm ghost" data-dl="${r.id}" ${r.url ? '' : 'disabled'} title="Download"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 4-4m-4 4-4-4M5 21h14"/></svg></button></div>
+  </div>`;
+}
+function drawMini(canvas, samples) {
+  if (!canvas || !samples?.length) return;
+  const c = canvas.getContext('2d'), W = canvas.width, H = canvas.height;
+  const col = getComputedStyle(document.documentElement).getPropertyValue('--wave').trim();
+  c.clearRect(0, 0, W, H); c.fillStyle = col;
+  const n = 60, per = Math.max(1, Math.floor(samples.length / n)), bw = W / n;
+  for (let i = 0; i < n; i++) {
+    let max = 0; for (let j = i * per; j < Math.min(samples.length, (i + 1) * per); j++) { const a = Math.abs(samples[j]); if (a > max) max = a; }
+    const h = Math.max(2, max * H * 0.9);
+    c.beginPath(); c.roundRect(i * bw + bw * .2, H / 2 - h / 2, bw * .6, h, bw * .3); c.fill();
+  }
+}
+el.history.addEventListener('click', (e) => {
+  const row = e.target.closest('.hitem'); if (!row) return;
+  const r = state.results.find(x => x.id === row.dataset.id); if (!r) return;
+  if (e.target.closest('[data-dl]')) { const a = document.createElement('a'); a.href = r.url; a.download = r.filename; a.click(); return; }
+  if (e.target.closest('[data-play]')) { previewPlayer.stop(); showResult(r, { autoplay: true }); return; }
+  showResult(r);
+});
+el.clearHistory.addEventListener('click', () => {
+  for (const r of state.results) if (r.url) URL.revokeObjectURL(r.url);
+  state.results = []; el.history.innerHTML = ''; el.historyCount.textContent = '';
+});
+
+/* ------------------------------------------------------------------ request building */
+function advancedParams() {
+  const extra = {};
+  for (const k of ['temperature', 'top_p', 'top_k', 'cfg_alpha']) { const v = numOrNull(el[k]); if (v !== null) extra[k] = v; }
+  const out = {};
+  if (Object.keys(extra).length) out.extra_params = extra;
+  const mnt = numOrNull(el.max_new_tokens); if (mnt !== null) out.max_new_tokens = mnt;
+  const icf = numOrNull(el.initial_codec_chunk_frames); if (icf !== null) out.initial_codec_chunk_frames = icf;
+  const seed = numOrNull(el.seed); if (seed !== null) out.seed = seed;
+  return out;
+}
+// The engine's WAV streaming path asserts on this model ("First audio chunk must
+// include sample rate metadata"), so streamed audio is always raw PCM here.
+function streamFormat() { return 'pcm'; }
+function buildSpeechBody(text, voice = state.voice) {
+  const b = { model: state.model, input: text, voice };
+  if (state.mode === 'generate') {
+    b.response_format = state.format;
+    if (state.speed !== 1) b.speed = state.speed;
+  } else if (state.mode === 'stream') {
+    b.response_format = streamFormat();
+    b.stream = true;
+    if (state.transport === 'audio') b.stream_format = 'audio';
+  }
+  return Object.assign(b, advancedParams());
+}
+function buildBatchBody(text) {
+  const adv = advancedParams(); delete adv.seed; delete adv.extra_params; // batch schema has neither
+  const b = { model: state.model, response_format: state.format, ...adv };
+  if (state.speed !== 1) b.speed = state.speed;
+  if (state.batchSplit === 'compare') {
+    b.items = [...state.compareVoices].map(voice => ({ input: text, voice }));
+  } else {
+    b.voice = state.voice;
+    b.items = batchLines(text).map(input => ({ input }));
+  }
+  return b;
+}
+function buildWsConfig() {
+  const progressive = state.wsDelivery === 'progressive';
+  const c = { type: 'session.config', model: state.model, voice: state.voice, response_format: progressive ? 'pcm' : state.format };
+  if (progressive) c.stream_audio = true; else if (state.speed !== 1) c.speed = state.speed;
+  const adv = advancedParams(); delete adv.seed; delete adv.extra_params;
+  return Object.assign(c, adv);
+}
+function batchLines(text) { return text.split(/\r?\n/).map(s => s.trim()).filter(Boolean); }
+
+function renderRequestPreview() {
+  const text = el.text.value.trim() || 'Hello there.';
+  let endpoint, body, curl;
+  const key = state.apiKey ? ` \\\n  -H 'Authorization: Bearer ${'•'.repeat(Math.min(state.apiKey.length, 12))}'` : '';
+  if (state.mode === 'batch') {
+    endpoint = 'POST /v1/audio/speech/batch'; body = buildBatchBody(text);
+    curl = `curl -s ${base()}/v1/audio/speech/batch \\\n  -H 'Content-Type: application/json'${key} \\\n  -d '${JSON.stringify(body)}' | jq '.results[] | {index, status, usage}'`;
+  } else if (state.mode === 'ws') {
+    endpoint = 'WS /v1/audio/speech/stream'; body = buildWsConfig();
+    const msgs = [body, { type: 'input.text', text }, { type: 'input.done' }, { type: 'session.close' }];
+    el.reqJson.innerHTML = highlightJson(msgs.map(m => JSON.stringify(m, null, 2)).join('\n'));
+    el.reqCurl.textContent = `# needs a WebSocket client; the key rides on the query string\nwebsocat '${wsBase()}/v1/audio/speech/stream${state.apiKey ? '?api_key=…' : ''}'\n${msgs.map(m => JSON.stringify(m)).join('\n')}`;
+    el.reqEndpoint.textContent = endpoint; return;
+  } else {
+    endpoint = 'POST /v1/audio/speech'; body = buildSpeechBody(text);
+    const out = state.mode === 'stream' ? (state.transport === 'sse' ? '' : ` \\\n  -N --output out.${streamFormat()}`) : ` \\\n  --output out.${state.format}`;
+    curl = `curl -s ${base()}/v1/audio/speech \\\n  -H 'Content-Type: application/json'${key} \\\n  -d '${JSON.stringify(body)}'${out}`;
+  }
+  el.reqEndpoint.textContent = endpoint;
+  el.reqJson.innerHTML = highlightJson(JSON.stringify(body, null, 2));
+  el.reqCurl.textContent = curl;
+}
+document.querySelectorAll('[data-copy]').forEach(b => b.addEventListener('click', async (e) => {
+  e.preventDefault();
+  const id = b.dataset.copy; let text = $(id).textContent;
+  if (id === 'reqCurl' && state.apiKey) text = text.replace(/Bearer •+/, 'Bearer ' + state.apiKey).replace('?api_key=…', '?api_key=' + state.apiKey);
+  try { await navigator.clipboard.writeText(text); toast('Copied', 'ok'); } catch { toast('Clipboard blocked by the browser', 'error'); }
+}));
+
+/* ------------------------------------------------------------------ jobs */
+function setRunning(on, label) {
+  state.running = on;
+  el.actions.classList.toggle('running', on);
+  el.speakBtn.disabled = on; el.cancelBtn.classList.toggle('hidden', !on);
+  el.progressText.textContent = label || 'Requesting…';
+  el.status.dataset.state = on ? 'busy' : (state.voices.length ? 'ok' : el.status.dataset.state);
+}
+function progress(label) { el.progressText.textContent = label; }
+el.cancelBtn.addEventListener('click', () => { state.job?.abort(); });
+
+async function speak() {
+  if (state.running) return;
+  const text = el.text.value.trim();
+  if (!text) { toast('Type some text first', 'error'); el.text.focus(); return; }
+  ctx(); // create the AudioContext inside the user gesture so autoplay policy allows playback
+  previewPlayer.stop(); audioEl.pause();
+  try {
+    if (state.mode === 'generate') await runGenerate(text);
+    else if (state.mode === 'stream') await runStream(text);
+    else if (state.mode === 'ws') await runWebSocket(text);
+    else await runBatch(text);
+  } catch (e) {
+    if (e?.name === 'AbortError') toast('Cancelled');
+    else toast(e.message || String(e), 'error');
+  } finally { setRunning(false); state.job = null; }
+}
+
+function newResult(extra) {
+  return addResult(Object.assign({
+    voice: state.voice, text: '', format: state.format, modeLabel: '', request: null, pending: true,
+    trimMs: state.trimMs, speed: state.mode === 'generate' || (state.mode === 'ws' && state.wsDelivery === 'whole') || state.mode === 'batch' ? state.speed : 1,
+    createdAt: Date.now(),
+  }, extra));
+}
+function finalize(r, { samples, blob, ext, duration }) {
+  r.samples = samples; r.duration = duration ?? (samples ? samples.length / SAMPLE_RATE : 0);
+  r.blob = blob; r.url = URL.createObjectURL(blob); r.bytes = r.bytes ?? blob.size;
+  r.filename = `voxtral-${r.voice}-${new Date(r.createdAt).toISOString().replace(/[:.]/g, '-').slice(0, 19)}.${ext}`;
+  r.pending = false;
+  updateResult(r);
+}
+function fail(r, err) { r.pending = false; r.error = err?.name === 'AbortError' ? 'Cancelled' : (err?.message || String(err)); updateResult(r); throw err; }
+
+/* ---- Generate: one POST, whole file back ---- */
+async function runGenerate(text) {
+  const body = buildSpeechBody(text);
+  const r = newResult({ text, modeLabel: 'generate', request: body, chars: text.length });
+  showResult(r);
+  const ac = new AbortController(); state.job = ac;
+  setRunning(true, 'Synthesising…');
+  const t0 = performance.now();
+  try {
+    const res = await fetch(base() + '/v1/audio/speech', { method: 'POST', headers: authHeaders(), body: JSON.stringify(body), signal: ac.signal });
+    if (!res.ok) throw await errorFrom(res);
+    const buf = await res.arrayBuffer();
+    r.wall = performance.now() - t0;
+    const tok = res.headers.get('x-vllm-omni-output-tokens'); if (tok !== null) r.tokens = Number(tok);
+    r.bytes = buf.byteLength;
+    const bytes = new Uint8Array(buf);
+    let samples, blob, ext = state.format, duration;
+    if (state.format === 'pcm') {
+      ({ samples } = decodeWavBytes(bytes, state.trimMs)); blob = floatToWav(samples); ext = 'wav';
+    } else if (state.format === 'wav') {
+      ({ samples } = decodeWavBytes(bytes, state.trimMs));
+      blob = state.trimMs ? floatToWav(samples) : new Blob([buf], { type: 'audio/wav' });
+    } else {
+      const mime = { mp3: 'audio/mpeg', flac: 'audio/flac', opus: 'audio/ogg' }[state.format];
+      blob = new Blob([buf], { type: mime });
+      try { const d = await decodeEncoded(buf); samples = d.samples; duration = d.duration; } catch { samples = null; }
+      if (state.trimMs) r.trimMs = 0; // trim only applies to raw formats
+    }
+    finalize(r, { samples, blob, ext, duration });
+    showResult(r, { autoplay: true });
+  } catch (e) { fail(r, e); }
+}
+
+/* ---- Stream: chunked HTTP, raw bytes or SSE ---- */
+async function runStream(text) {
+  const body = buildSpeechBody(text);
+  const fmt = streamFormat();
+  const r = newResult({ text, modeLabel: state.transport === 'sse' ? 'stream · sse' : 'stream · raw', format: fmt, request: body, chars: text.length });
+  showResult(r); el.liveTag.classList.remove('hidden');
+  const ac = new AbortController(); state.job = ac;
+  setRunning(true, 'Waiting for first audio…');
+  const expected = Math.max(2, text.length / CHARS_PER_SEC);
+  const sink = new StreamSink({ live: state.livePlay, trimMs: state.trimMs, onProgress: (s) => { wave.setLive(s, expected); el.timeLabel.textContent = `${fmtTime(s.total / SAMPLE_RATE)} streamed`; } });
+  const t0 = performance.now();
+  let headerDone = fmt !== 'wav', chunks = 0, bytes = 0;
+  const feed = (u8) => {
+    if (!headerDone) { const off = findWavData(u8); if (off) { u8 = u8.subarray(off); headerDone = true; } else if (u8.length >= 64) { headerDone = true; } }
+    sink.pushBytes(u8);
+  };
+  try {
+    const res = await fetch(base() + '/v1/audio/speech', { method: 'POST', headers: authHeaders(), body: JSON.stringify(body), signal: ac.signal });
+    if (!res.ok) throw await errorFrom(res);
+    const reader = res.body.getReader();
+    if (state.transport === 'audio') {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (r.ttfa == null) { r.ttfa = performance.now() - t0; progress(`First audio in ${fmtMs(r.ttfa)} · streaming…`); }
+        chunks++; bytes += value.length; feed(value);
+      }
+    } else {
+      const dec = new TextDecoder(); let buf = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let i;
+        while ((i = buf.indexOf('\n\n')) >= 0) {
+          const block = buf.slice(0, i); buf = buf.slice(i + 2);
+          const data = block.split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5).trim()).join('');
+          if (!data) continue;
+          const ev = JSON.parse(data);
+          if (ev.type === 'speech.audio.delta') {
+            if (r.ttfa == null) { r.ttfa = performance.now() - t0; progress(`First audio in ${fmtMs(r.ttfa)} · streaming…`); }
+            const bin = Uint8Array.from(atob(ev.audio), c => c.charCodeAt(0));
+            chunks++; bytes += bin.length; feed(bin);
+          } else if (ev.type === 'speech.audio.done') {
+            if (ev.usage) r.tokens = ev.usage.output_tokens;
+          } else if (ev.type === 'speech.audio.error') {
+            throw new Error(ev.error?.message || 'stream error');
+          }
+        }
+      }
+    }
+    r.wall = performance.now() - t0; r.chunks = chunks; r.bytes = bytes;
+    const samples = sink.samples();
+    finalize(r, { samples, blob: floatToWav(samples), ext: 'wav' });
+    el.liveTag.classList.add('hidden');
+    showResult(r);
+    if (state.livePlay) {
+      // Let the scheduled tail play out, then hand the transport over to the <audio> element.
+      const rem = sink.playbackRemaining();
+      if (rem > 0) { progress('Playing out…'); await new Promise(res => setTimeout(res, rem * 1000)); }
+    } else audioEl.play().catch(() => {});
+  } catch (e) { sink.stop(); el.liveTag.classList.add('hidden'); fail(r, e); }
+}
+
+/* ---- WebSocket: incremental text in, audio frames out ---- */
+async function runWebSocket(text) {
+  const config = buildWsConfig();
+  const progressive = state.wsDelivery === 'progressive';
+  const fmt = progressive ? 'pcm' : state.format;
+  const r = newResult({ text, modeLabel: progressive ? 'websocket · pcm' : 'websocket · whole', format: fmt, request: { config, text_feed: state.simulate }, chars: text.length });
+  showResult(r); el.liveTag.classList.remove('hidden');
+  setRunning(true, 'Connecting…');
+  const expected = Math.max(2, text.length / CHARS_PER_SEC);
+  const sink = new StreamSink({ live: state.livePlay && progressive, trimMs: progressive ? state.trimMs : 0, onProgress: (s) => { wave.setLive(s, expected); el.timeLabel.textContent = `${fmtTime(s.total / SAMPLE_RATE)} streamed`; } });
+  const url = wsBase() + '/v1/audio/speech/stream' + (state.apiKey ? '?api_key=' + encodeURIComponent(state.apiKey) : '');
+  const ws = new WebSocket(url); ws.binaryType = 'arraybuffer';
+  let whole = [], chunks = 0, bytes = 0, t0 = 0, tSend = 0, aborted = false, timeline = [];
+  state.job = { abort() { aborted = true; try { ws.close(); } catch {} } };
+  const send = (m) => ws.send(JSON.stringify(m));
+  const sleep = (ms) => new Promise(res => setTimeout(res, ms));
+
+  try {
+    await new Promise((resolve, reject) => {
+      const done = (fn) => (v) => { ws.onmessage = ws.onerror = ws.onclose = null; fn(v); };
+      const ok = done(resolve), bad = done(reject);
+      ws.onerror = () => bad(new Error('WebSocket failed to connect. If a key is set, the gateway must map ?api_key to the Authorization header.'));
+      ws.onclose = (e) => bad(new Error(aborted ? 'aborted' : `WebSocket closed (${e.code}${e.reason ? ': ' + e.reason : ''}) before session.done`));
+      ws.onopen = async () => {
+        send(config); timeline.push({ t: 0, ev: 'session.config' });
+        t0 = performance.now();
+        progress('Feeding text…');
+        if (state.simulate === 'words') {
+          const words = text.split(/(\s+)/);
+          for (const w of words) { if (aborted) return; if (!w) continue; send({ type: 'input.text', text: w }); if (/\S/.test(w)) await sleep(25); }
+        } else send({ type: 'input.text', text });
+        tSend = performance.now();
+        send({ type: 'input.done' }); timeline.push({ t: Math.round(tSend - t0), ev: 'input.done' });
+        progress('Waiting for first audio…');
+      };
+      ws.onmessage = (e) => {
+        if (typeof e.data !== 'string') {
+          const u8 = new Uint8Array(e.data);
+          if (progressive && r.ttfa == null) { r.ttfa = performance.now() - tSend; progress(`First audio in ${fmtMs(r.ttfa)} · streaming…`); }
+          chunks++; bytes += u8.length;
+          if (progressive) sink.pushBytes(u8); else whole.push(u8);
+          return;
+        }
+        let m; try { m = JSON.parse(e.data); } catch { return; }
+        timeline.push({ t: Math.round(performance.now() - t0), ev: m.type, ...(m.sentence_text ? { sentence: m.sentence_text.slice(0, 60) } : {}), ...(m.total_bytes != null ? { total_bytes: m.total_bytes } : {}) });
+        if (m.type === 'error') bad(new Error(m.message || 'websocket error'));
+        else if (m.type === 'session.done') { send({ type: 'session.close' }); ok(); }
+      };
+    });
+    r.wall = performance.now() - tSend; r.chunks = chunks; r.bytes = bytes; r.request.timeline = timeline;
+    let samples, blob, ext = 'wav', duration;
+    if (progressive) { samples = sink.samples(); blob = floatToWav(samples); }
+    else {
+      const all = new Uint8Array(bytes); let o = 0; for (const c of whole) { all.set(c, o); o += c.length; }
+      if (fmt === 'wav' || fmt === 'pcm') { ({ samples } = decodeWavBytes(all, state.trimMs)); blob = floatToWav(samples); }
+      else { blob = new Blob([all], { type: { mp3: 'audio/mpeg', flac: 'audio/flac', opus: 'audio/ogg' }[fmt] }); ext = fmt; r.trimMs = 0; try { const d = await decodeEncoded(all.buffer); samples = d.samples; duration = d.duration; } catch { samples = null; } }
+    }
+    finalize(r, { samples, blob, ext, duration });
+    el.liveTag.classList.add('hidden');
+    showResult(r);
+    if (sink.live) { const rem = sink.playbackRemaining(); if (rem > 0) { progress('Playing out…'); await sleep(rem * 1000); } }
+    else audioEl.play().catch(() => {});
+  } catch (e) {
+    sink.stop(); el.liveTag.classList.add('hidden');
+    try { ws.close(); } catch {}
+    if (aborted) { r.pending = false; r.error = 'cancelled'; updateResult(r); const err = new Error('cancelled'); err.name = 'AbortError'; throw err; }
+    fail(r, e);
+  }
+}
+
+/* ---- Batch: one POST, N base64 results ---- */
+async function runBatch(text) {
+  const body = buildBatchBody(text);
+  if (!body.items.length) throw new Error(state.batchSplit === 'compare' ? 'Select at least one voice to compare' : 'No items: put one per line');
+  const ac = new AbortController(); state.job = ac;
+  setRunning(true, `Synthesising ${body.items.length} items…`);
+  const results = body.items.map((it) => newResult({ text: it.input, voice: it.voice || body.voice, modeLabel: 'batch', request: body, chars: it.input.length })).reverse();
+  showResult(results[results.length - 1]);
+  const t0 = performance.now();
+  try {
+    const res = await fetch(base() + '/v1/audio/speech/batch', { method: 'POST', headers: authHeaders(), body: JSON.stringify(body), signal: ac.signal });
+    if (!res.ok) throw await errorFrom(res);
+    const j = await res.json();
+    const wall = performance.now() - t0;
+    for (const item of j.results) {
+      const r = results[results.length - 1 - item.index]; if (!r) continue;
+      r.wall = wall; r.tokens = item.usage?.output_tokens ?? null;
+      if (item.status !== 'success') { r.pending = false; r.error = item.error || 'error'; updateResult(r); continue; }
+      const bin = Uint8Array.from(atob(item.audio_data), c => c.charCodeAt(0));
+      r.bytes = bin.length;
+      let samples, blob, ext = state.format, duration;
+      if (state.format === 'pcm' || state.format === 'wav') { ({ samples } = decodeWavBytes(bin, state.trimMs)); blob = floatToWav(samples); ext = 'wav'; }
+      else { blob = new Blob([bin], { type: item.media_type || 'application/octet-stream' }); r.trimMs = 0; try { const d = await decodeEncoded(bin.buffer); samples = d.samples; duration = d.duration; } catch { samples = null; } }
+      finalize(r, { samples, blob, ext, duration });
+    }
+    toast(`Batch done: ${j.succeeded} ok, ${j.failed} failed in ${fmtMs(wall)}`, j.failed ? 'error' : 'ok');
+    const first = results[results.length - 1];
+    showResult(first, { autoplay: true });
+  } catch (e) {
+    for (const r of results) if (r.pending) { r.pending = false; r.error = e.message; updateResult(r); }
+    throw e;
+  }
+}
+
+/* ------------------------------------------------------------------ connection */
+async function connect() {
+  el.status.dataset.state = 'busy'; el.statusText.textContent = 'Connecting…';
+  try {
+    const [vr, mr] = await Promise.all([
+      fetch(base() + '/v1/audio/voices', { headers: authHeaders(false) }),
+      fetch(base() + '/v1/models', { headers: authHeaders(false) }).catch(() => null),
+    ]);
+    if (vr.status === 401) throw Object.assign(new Error('Unauthorized: set the API key'), { auth: true });
+    if (!vr.ok) throw await errorFrom(vr);
+    const j = await vr.json();
+    const list = Array.isArray(j) ? j : (j.voices || []);
+    state.voices = list.map(v => parseVoice(typeof v === 'string' ? v : v.name));
+    state.uploaded = (j.uploaded_voices || []).map(v => typeof v === 'string' ? v : v.name);
+    if (!state.voices.some(v => v.id === state.voice)) state.voice = state.voices[0]?.id || 'default';
+    let modelNote = '';
+    if (mr?.ok) { const mj = await mr.json(); const ids = (mj.data || []).map(m => m.id); if (ids.length && !ids.includes(state.model)) modelNote = ` · model "${state.model}" not listed (${ids.join(', ')})`; }
+    el.status.dataset.state = modelNote ? 'error' : 'ok';
+    el.statusText.textContent = `${state.model} · ${state.voices.length} voices${modelNote}`;
+    el.voiceCount.textContent = state.voices.length + (state.uploaded.length ? ` + ${state.uploaded.length}` : '');
+    renderVoices(); syncUI();
+  } catch (e) {
+    el.status.dataset.state = 'error';
+    el.statusText.textContent = e.auth ? 'API key required' : 'Offline';
+    el.voiceList.innerHTML = `<div class="voices-empty">${esc(e.message)}<br><br><button class="btn sm" onclick="connect()">Retry</button></div>`;
+    if (e.auth || (!state.apiKey && !state.voices.length)) openSettings();
+    if (!e.auth) toast(`Cannot reach ${base()}: ${e.message}`, 'error');
+  }
+}
+el.status.addEventListener('click', connect);
+
+/* ------------------------------------------------------------------ settings + theme */
+function openSettings() {
+  el.baseUrl.value = state.baseUrl; el.apiKey.value = state.apiKey; el.model.value = state.model;
+  el.originBadge.textContent = base();
+  if (!el.settings.open) el.settings.showModal();
+}
+el.settingsBtn.addEventListener('click', openSettings);
+el.settingsCancel.addEventListener('click', () => el.settings.close());
+el.settingsSave.addEventListener('click', () => {
+  state.baseUrl = el.baseUrl.value.trim(); state.apiKey = el.apiKey.value.trim(); state.model = el.model.value.trim() || 'voxtral-tts';
+  LS.set('baseUrl', state.baseUrl); LS.set('apiKey', state.apiKey); LS.set('model', state.model);
+  el.settings.close(); connect();
+});
+el.revealKey.addEventListener('click', () => { const p = el.apiKey.type === 'password'; el.apiKey.type = p ? 'text' : 'password'; el.revealKey.textContent = p ? 'hide' : 'show'; });
+el.settings.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.tagName === 'INPUT') { e.preventDefault(); el.settingsSave.click(); } });
+
+function applyTheme(t) { document.documentElement.dataset.theme = t; LS.set('theme', t); wave.draw(); for (const r of state.results) { const n = el.history.querySelector(`[data-id="${r.id}"] canvas`); if (n && r.samples) drawMini(n, r.samples); } }
+el.themeBtn.addEventListener('click', () => applyTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'));
+applyTheme(LS.get('theme', window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'));
+
+/* ------------------------------------------------------------------ UI sync */
+const MODE_DESC = {
+  generate: 'One <code>POST /v1/audio/speech</code>, the whole file comes back. Every format and speed. Token usage arrives in response headers.',
+  stream: 'Same endpoint with <code>stream: true</code>. Raw 24 kHz PCM arrives in a 400 ms chunk then 2 s chunks and plays as it lands. Speed fixed at 1×. (The engine\'s WAV streaming path errors on this model, so PCM it is.)',
+  ws: '<code>/v1/audio/speech/stream</code>. Text is pushed in pieces, <code>input.done</code> flushes one utterance, the socket stays open. Built for piping from an LLM.',
+  batch: '<code>POST /v1/audio/speech/batch</code>. Many items in one request, run concurrently by the engine, returned as base64 with per-item usage.',
+};
+function syncUI() {
+  const m = state.mode;
+  el.tabs.querySelectorAll('.tab').forEach(t => t.setAttribute('aria-selected', t.dataset.mode === m));
+  el.modeDesc.innerHTML = MODE_DESC[m];
+  const wsWhole = m === 'ws' && state.wsDelivery === 'whole';
+  el.fFormat.hidden = (m === 'ws' && !wsWhole) || m === 'stream';
+  el.fSpeed.hidden = false;
+  el.fTransport.hidden = m !== 'stream';
+  el.fWsDelivery.hidden = m !== 'ws';
+  el.fSimulate.hidden = m !== 'ws';
+  el.fBatchSplit.hidden = m !== 'batch';
+  el.fLive.hidden = !(m === 'stream' || (m === 'ws' && !wsWhole));
+  el.batchHint.classList.toggle('hidden', !(m === 'batch' && state.batchSplit === 'lines'));
+  el.text.placeholder = m === 'batch' && state.batchSplit === 'lines' ? 'One item per line. Each line is synthesised as its own request.' : m === 'batch' ? 'This text is synthesised once per selected voice.' : 'Type anything. Numbers, punctuation and questions all matter to prosody.';
+  el.batchSplitHint.textContent = state.batchSplit === 'compare' ? `Whole text × each checked voice (${state.compareVoices.size} selected). Tick voices on the right.` : 'Each non-empty line is one item, all in the selected voice.';
+
+  // format choices per mode
+  const streaming = m === 'stream';
+  el.formatHint.textContent = m === 'batch' ? 'Applies to every item.' : state.format === 'pcm' ? 'Headerless s16le at 24 kHz. Wrapped into WAV for playback and download.' : '';
+
+  // speed availability
+  const speedOff = streaming || (m === 'ws' && !wsWhole);
+  el.speed.disabled = speedOff;
+  el.speedHint.textContent = speedOff ? 'Speed is applied at encode time, so the server rejects it on streamed audio.' : '0.25× – 4×. Applied when the audio is encoded.';
+  if (speedOff) { el.speed.value = 1; state.speed = 1; el.speedVal.textContent = '1.00×'; }
+
+  // trim: raw formats only
+  const fmtNow = streaming ? 'pcm' : (m === 'ws' && !wsWhole) ? 'pcm' : state.format;
+  const trimOff = !(fmtNow === 'wav' || fmtNow === 'pcm');
+  el.trim.disabled = trimOff;
+
+  el.langBadge.innerHTML = `${lc(voiceLang(state.voice))} ${esc(LANGS[voiceLang(state.voice)].name)}`;
+  el.speakLabel.textContent = m === 'batch' ? 'Run batch' : m === 'ws' ? 'Send' : m === 'stream' ? 'Stream' : 'Speak';
+  el.actionNote.textContent = m === 'batch' && state.batchSplit === 'compare' ? `${state.compareVoices.size} voices` : '';
+
+  const advCount = ['temperature', 'top_p', 'top_k', 'cfg_alpha', 'max_new_tokens', 'initial_codec_chunk_frames', 'seed'].filter(k => el[k].value.trim() !== '').length;
+  el.advBadge.textContent = advCount ? `${advCount} set` : 'defaults';
+  el.advBadge.className = 'badge' + (advCount ? ' accent' : '');
+
+  updateTextMeta();
+  renderRequestPreview();
+}
+function updateTextMeta() {
+  const t = el.text.value;
+  el.charCount.textContent = t.length;
+  const secs = t.trim().length / CHARS_PER_SEC;
+  el.estimate.textContent = t.trim() ? `≈ ${secs < 1 ? '<1' : secs.toFixed(0)} s of speech · ≈ ${Math.round(secs * FRAMES_PER_SEC)} frames` : '';
+  el.lineCount.textContent = batchLines(t).length;
+}
+
+// wire controls
+el.tabs.addEventListener('click', (e) => { const t = e.target.closest('.tab'); if (!t) return; state.mode = t.dataset.mode; LS.set('mode', state.mode); renderVoices(); syncUI(); });
+el.format.addEventListener('change', () => { state.format = el.format.value; LS.set('format', state.format); syncUI(); });
+el.speed.addEventListener('input', () => { state.speed = Number(el.speed.value); el.speedVal.textContent = state.speed.toFixed(2) + '×'; renderRequestPreview(); });
+el.speed.addEventListener('dblclick', () => { el.speed.value = 1; el.speed.dispatchEvent(new Event('input')); });
+el.trim.addEventListener('input', () => { state.trimMs = Number(el.trim.value); el.trimVal.textContent = state.trimMs + ' ms'; LS.set('trimMs', state.trimMs); });
+el.livePlay.addEventListener('change', () => { state.livePlay = el.livePlay.checked; });
+for (const [id, key] of [['transport', 'transport'], ['wsDelivery', 'wsDelivery'], ['simulate', 'simulate'], ['batchSplit', 'batchSplit']]) {
+  el[id].addEventListener('click', (e) => {
+    const b = e.target.closest('[data-v]'); if (!b) return;
+    state[key] = b.dataset.v;
+    el[id].querySelectorAll('[data-v]').forEach(x => x.setAttribute('aria-pressed', x === b));
+    renderVoices(); syncUI();
+  });
+}
+for (const k of ['temperature', 'top_p', 'top_k', 'cfg_alpha', 'max_new_tokens', 'initial_codec_chunk_frames', 'seed']) el[k].addEventListener('input', syncUI);
+el.text.addEventListener('input', () => { updateTextMeta(); renderRequestPreview(); });
+el.clearBtn.addEventListener('click', () => { el.text.value = ''; el.text.focus(); syncUI(); });
+el.speakBtn.addEventListener('click', speak);
+document.addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); speak(); }
+  if (e.key === 'Escape' && state.running) state.job?.abort();
+});
+
+// sample menu
+el.sampleList.innerHTML = LANG_ORDER.filter(l => SAMPLES[l]).map(l => `<button data-lang="${l}"><span class="flag">${lc(l)}</span><span class="lang">${LANGS[l].name}</span><span class="hint">${SAMPLES[l].length} chars</span></button>`).join('');
+el.sampleBtn.addEventListener('click', (e) => { e.stopPropagation(); el.sampleMenu.classList.toggle('open'); });
+el.sampleList.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-lang]'); if (!b) return;
+  const lang = b.dataset.lang;
+  el.text.value = SAMPLES[lang];
+  // pick a matching voice if the current one speaks another language
+  if (voiceLang(state.voice) !== lang) { const v = state.voices.find(x => x.lang === lang); if (v) { state.voice = v.id; LS.set('voice', v.id); renderVoices(); } }
+  el.sampleMenu.classList.remove('open'); syncUI();
+});
+document.addEventListener('click', () => el.sampleMenu.classList.remove('open'));
+
+$('kbdHint').textContent = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? '⌘↵' : 'Ctrl↵';
+// initial state from storage
+el.format.value = state.format;
+el.trim.value = state.trimMs; el.trimVal.textContent = state.trimMs + ' ms';
+if (!el.text.value) el.text.value = SAMPLES.en;
+syncUI();
+connect();
+</script>
+</body>
+</html>

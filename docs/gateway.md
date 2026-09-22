@@ -1,54 +1,91 @@
 # The gateway
 
-`nginx/gateway.conf`, running as the `gateway` container. It is the only thing
-on this machine that publishes a port.
-
-Both model servers listen on 8000 inside the compose network and publish
-nothing. That gives one address for two models, keeps the engines off the LAN,
-and means the model name in a request is the only thing a client has to change
-to switch between them.
+Two containers: nginx (`gateway`) moves bytes, and `router/app.py` (`router`)
+handles what nginx cannot: answers that span every engine, and requests that
+name their engine in the body. The gateway is the only published port; the
+engines listen on 8000 inside the compose network. Port 8000 opens only once
+every healthcheck passes, so it serves the whole stack or nothing.
 
 ## Routing
 
 | Path | Goes to |
 |---|---|
-| `/v1/audio/speech` | tts |
-| `/v1/audio/speech/...` | tts (WebSocket, incremental text) |
-| `/v1/audio/voices` | tts |
+| `/v1/audio/speech`, `/v1/audio/speech/...` (WebSocket), `/v1/audio/voices`, `/v1/audio/generate` | tts |
+| `/v1/chat/completions`, `/tokenize`, `/detokenize` | router → the engine the `model` field names |
+| `/v1/models`, `/health`, `/metrics`, `/version`, `/load` | router (asks every engine, merges) |
+| `/playground/` | static files; `/` redirects here |
 | everything else | stt |
 
-`/v1/models` therefore comes from stt. Voice upload and delete live under
-`/v1/audio/voices` too, but the open-weights checkpoint rejects them — it ships
-encoder-less, so only the presets work.
+The WebSocket route rewrites `?api_key=` into `Authorization: Bearer`, because
+a browser cannot set headers on a handshake. It exists for the playground and
+is the only place the gateway touches a credential.
 
-The gateway waits on both healthchecks before it starts, so port 8000 either
-serves both models or isn't open at all.
+## Why there is a router
 
-## What the config does that isn't default
+The engines are general vLLM servers with a large overlapping API. nginx hands
+a path to one of them, so before the router `/v1/models` listed one model,
+`/health` was green with tts dead, and `/metrics` showed 354 of 2,005 series.
 
-**Runtime DNS for tts.** The `resolver` plus `set $tts tts:8000` indirection
-exists because nginx refuses to start if an upstream hostname doesn't resolve
-yet, and tts takes a long time to come up on a cold start while it pulls an
-8 GB checkpoint. Resolving per request also means a tts restart is picked up
-without bouncing the gateway. The cost: a variable in `proxy_pass` stops nginx
-rewriting the URI, so `$request_uri` is appended by hand.
+Audio stays in nginx on purpose: the 900 s timeouts, 256 MB uploads, unbuffered
+duplex streaming and WebSocket upgrade are the hard parts and nginx already
+does them. Text is cheap to relay and the body has to be parsed anyway.
 
-**`proxy_buffering off` and `proxy_request_buffering off`.** Audio has to flow
-incrementally in both directions — synthesis chunks out as they are decoded,
-large transcription uploads in without being spooled to disk first. With
-buffering on, streaming TTS arrives as one lump at the end.
+**Adding an engine** means adding it to `ROUTER_UPSTREAMS` and nothing else.
+Model names are discovered from each engine's `/v1/models`, so they cannot
+drift from `*_SERVED_MODEL_NAME`.
 
-**900 s timeouts and a 256 MB body limit.** A long clip can take minutes to
-transcribe, and the default 60 s read timeout cuts it off mid-request. The
-upload limit is the outer bound; vLLM's own cap is
-`VLLM_MAX_AUDIO_CLIP_FILESIZE_MB` (100 MB).
+### Merged endpoints
+
+- **`/health`** is 200 only when every engine is; the body says which one is not.
+- **`/healthz`** reports the router process only. Its container healthcheck
+  uses this, because `/health` going 503 over a dead engine would restart the
+  router and take down the gateway that waits on it.
+- **`/metrics`** merges every engine's exposition. A dead engine does not fail
+  the scrape; it shows as `voxtral_router_upstream_up{upstream="tts"} 0`.
+  Duplicate `HELP`/`TYPE` lines are dropped and families are regrouped, since
+  naive concatenation parses but yields each shared family twice. Samples are
+  labelled `upstream`, not `engine`: stt's vLLM already uses `engine="0"`.
+- **`/v1/models`** lists live engines only. If none answer it returns 503, so a
+  broken stack never looks like an empty list. A 401 is passed through.
+- **`/version`** is per engine (stt and tts run different vLLM versions).
+  **`/load`** sums `server_load` and keeps the key.
+
+### Dispatch on the model field
+
+Routing these by path sent text generation to the speech model. The router
+reads `model` and proxies to the engine that serves it.
+
+- The map is cached, rebuilt on a miss, rate-limited to one rebuild per 5 s so
+  a client looping on a typo cannot fan out across the stack.
+- A name two engines claim is refused with 503 rather than guessed.
+- Streaming is relayed as raw bytes; SSE framing belongs to the engine.
+- **Client disconnect cancels the generation.** Without this the engine keeps
+  decoding an abandoned answer while holding one of `LLM_MAX_NUM_SEQS`, which
+  surfaces as mysterious queueing. `make check-cancel` verifies it, and refuses
+  to pass if the generation had already finished.
+- Two timeouts: `ROUTER_TIMEOUT_S` (10 s) for metadata, where slow means wedged;
+  `ROUTER_INFERENCE_TIMEOUT_S` (900 s) for inference, matching nginx's
+  `proxy_read_timeout` since the shorter would decide.
+- `/v1/completions`, `/v1/messages`, `/v1/responses` still go to stt by path:
+  unused here, and each would need its streaming shape verified.
+- A request with no `model` field is a 400.
+
+## Non-default nginx config
+
+- **Runtime DNS for tts** (`resolver` + `set $tts`): nginx refuses to start if
+  an upstream host does not resolve, and tts is slow to appear on a cold start.
+  Also picks up a tts restart without a bounce. Cost: `$request_uri` must be
+  appended by hand.
+- **`proxy_buffering off` / `proxy_request_buffering off`**: otherwise streamed
+  TTS arrives as one lump.
+- **900 s timeouts, 256 MB body**: long clips take minutes; vLLM's own upload
+  cap is `VLLM_MAX_AUDIO_CLIP_FILESIZE_MB`.
+- **Exact-match `location =`** for router paths, so they beat the `/` catch-all.
+- **No `upstream llm`**: only the router talks to it, and declaring it would
+  make nginx depend on that container resolving for nothing.
 
 ## Authentication
 
-There is none by default. Set `VLLM_API_KEY` in `.env` to any string and both
-engines require `Authorization: Bearer <key>` on every request; clients pass it
-as their OpenAI `api_key`. The gateway doesn't check it — it just forwards the
-header — so the key is enforced by vLLM, on both models, with one setting.
-
-`GATEWAY_PORT` binds to `0.0.0.0`, so the API is reachable from anything that
-can route to this host: LAN and Tailscale included.
+None by default. `VLLM_API_KEY` in `.env` makes every engine require
+`Authorization: Bearer <key>`; the gateway and router only forward the header.
+`GATEWAY_PORT` binds `0.0.0.0`, so LAN and Tailscale can reach it.
