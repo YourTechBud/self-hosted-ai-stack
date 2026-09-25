@@ -16,11 +16,14 @@ so routing them by path sent every one to whichever engine owned the path --
 text generation included, which went to a speech model. These read the `model`
 field and proxy to the engine that actually serves it.
 
-Everything that carries AUDIO still stays in nginx. The 900 s timeouts, the
-256 MB uploads, the unbuffered duplex streaming and the WebSocket upgrade are
-the hard parts and nginx already does them correctly, so no audio byte passes
-through Python. Text is a different trade: an SSE token stream is small and
-one-directional, and a body has to be parsed here anyway to know where it goes.
+Audio going IN (speech-to-text uploads) still stays in nginx. The 900 s
+timeouts, the 256 MB uploads and the unbuffered streaming are the hard parts
+and nginx already does them correctly. Text is a different trade: an SSE token
+stream is small and one-directional, and a body has to be parsed here anyway
+to know where it goes.
+
+Synthesised speech coming OUT is the exception, and it lives in speech.py: it
+has to be loudness-levelled, which nginx cannot do. It is 48 KB/s per stream.
 """
 
 import asyncio
@@ -32,6 +35,8 @@ from contextlib import asynccontextmanager
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+
+import speech
 
 # What prometheus_client emits, and what a scraper expects back.
 PROMETHEUS_CONTENT_TYPE = "text/plain; version=1.0.0; charset=utf-8"
@@ -89,6 +94,13 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+# /v1/audio/speech, /v1/audio/speech/batch, and the WebSocket. Needs the tts
+# entry in ROUTER_UPSTREAMS; addressed by name because nginx sends every
+# speech request here, whatever `model` says.
+speech.TTS_URL = dict(UPSTREAMS)["tts"]
+speech.INFERENCE_TIMEOUT = INFERENCE_TIMEOUT
+app.include_router(speech.router)
 
 
 # --------------------------------------------------------------------------

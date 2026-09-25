@@ -15,17 +15,16 @@ as a single OpenAI-compatible API on port 8000. The `model` field picks the engi
 ## Start
 
 ```bash
-make prepare-llm   # first run only: ~21 GB LLM checkpoint
+make prepare-llm   # first run only: LLM checkpoint
 make up
 make health
 make down
 ```
 
 The gateway opens port 8000 only once every engine is healthy, so run
-`prepare-llm` first or the port sits shut behind the download. `make up` takes
-~2 min, or ~15 on the LLM's first boot (kernel compilation, cached after). The
-audio models load in sequence to avoid racing for VRAM; the LLM loads in
-parallel on its own card.
+`prepare-llm` first or the port sits shut behind the download. The LLM's first
+boot compiles kernels (cached after). The audio models load in sequence to
+avoid racing for VRAM; the LLM loads in parallel on its own card.
 
 ## Use it
 
@@ -83,12 +82,14 @@ and read `VLLM_API_KEY` from `.env`.
 
 ## What's running
 
-- **stt**: vLLM, Voxtral Mini 3B FP8, ~9,600 MiB on GPU 0.
-- **tts**: vLLM-Omni, Voxtral 4B TTS bf16, ~13,000 MiB on GPU 0.
-- **llm**: [HyperQwen](https://github.com/syv-ai/HyperQwen) image, Qwen3.8-27B W4A16, ~22,600 MiB on GPU 1.
+- **stt**: vLLM, Voxtral Mini 3B FP8, GPU 0.
+- **tts**: vLLM-Omni, Voxtral 4B TTS bf16, GPU 0.
+- **llm**: [HyperQwen](https://github.com/syv-ai/HyperQwen) image, Qwen3.8-27B W4A16, GPU 1.
 - **router**: merges `/v1/models`, `/health`, `/metrics`, `/version`, `/load`
   across engines; dispatches `/v1/chat/completions`, `/tokenize`, `/detokenize`
-  on the `model` field. No GPU.
+  on the `model` field; levels TTS loudness. No GPU.
+
+`make status` shows what each card is using.
 - **gateway**: nginx on port 8000, the only published port.
 
 All settings live in `.env`; restart after changing anything.
@@ -97,9 +98,9 @@ All settings live in `.env`; restart after changing anything.
 
 | | |
 |---|---|
-| [stt.md](docs/stt.md) | speech to text: flags, tuning, benchmarks |
-| [tts.md](docs/tts.md) | text to speech: voices, streaming, defects, why vLLM-Omni |
-| [llm.md](docs/llm.md) | text generation: reasoning default, capacity, what was rejected |
+| [stt.md](docs/stt.md) | speech to text: usage, flags, tuning |
+| [tts.md](docs/tts.md) | text to speech: streaming, sampling, loudness, why vLLM-Omni |
+| [llm.md](docs/llm.md) | text generation: reasoning default, configuration, benchmarking |
 | [gateway.md](docs/gateway.md) | routing, merging, dispatch |
 | [vram.md](docs/vram.md) | both GPUs' budgets, what to turn if it OOMs |
 | [tuning.md](docs/tuning.md) | index of every `.env` setting |
@@ -112,6 +113,7 @@ Dockerfile             vLLM image + audio libs (STT only)
 nginx/gateway.conf     routing and timeouts
 playground/index.html  browser UI for TTS
 router/app.py          merge + dispatch
+router/speech.py       TTS loudness levelling
 .env                   all settings
 scripts/               clients and benchmarks
 samples/               test audio

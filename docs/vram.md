@@ -1,114 +1,48 @@
 # The memory budget
 
-Two RTX 3090s (24,576 MiB each), both full. Plan against steady state, which is
-~450–770 MiB above fresh boot: the CUDA caching allocator holds freed blocks
-after first traffic, then stops. A high-water mark, not a leak.
-
-| | Holds | Steady state | Free |
-|---|---|---|---|
-| GPU 0 | stt + tts | 23,414 MiB | ~1.1 GiB |
-| GPU 1 | llm | 23,062 MiB | ~1.5 GiB |
-
-Neither card has room for anything else: no display server, notebook or extra
-model. GPU 1 is no longer an escape hatch.
+Two GPUs, both full: GPU 0 holds stt + tts, GPU 1 holds the llm alone. Neither
+has room for anything else. Plan against steady state after first traffic, not
+fresh boot: the CUDA caching allocator keeps freed blocks.
 
 ## GPU 0: the audio models
 
-| | Fresh boot | Steady | Reservation ceiling |
-|---|---|---|---|
-| stt | 9,638 MiB | 10,026 | 9,638 (KV pinned by bytes) |
-| tts stage 0 | 11,550 | 11,734 | 12,062 (0.50 of card) |
-| tts stage 1 | 1,416 | 1,632 | 2,171 (0.09 of card) |
-| total | 22,626 | 23,414 | 23,871 → 705 MiB spare |
+Each engine's footprint is fixed at startup, so load does not grow it.
 
-Load does not grow usage: vLLM pre-allocates its KV pool and works inside it.
-Worst case (TTS at 7 concurrent, STT at 4, long inputs) stayed within the
-reservation sum, so traffic cannot push the card past ~97%.
-
-### Why stt needs an explicit 0.44
-
-`STT_GPU_UTIL` is not in the table above because it reserves nothing: stt's
-footprint is pinned by `STT_KV_CACHE_MEMORY_BYTES`. It is a startup admission
-check -- vLLM compares free VRAM against `total x fraction` in
-`request_memory()` before the KV cache is sized, and refuses to start if free
-memory is lower.
-
-Leave the flag out and that check uses the default 0.92 = 21.68 GiB, which only
-passes on an empty card. The `depends_on` ordering below arranges exactly that
-on a cold `compose up`, so the stack comes up fine -- but the invariant is
-one-directional. Once TTS holds its ~12.7 GiB, `compose restart stt` fails with
-
-    ValueError: Free memory on device cuda:0 (10.63/23.56 GiB) on startup is
-    less than desired GPU memory utilization (0.92, 21.68 GiB)
-
-0.44 (10,618 MiB of the 23.56 GiB torch sees) clears stt's 10,026 MiB steady
-state by ~590 MiB and sits under the ~10.6 GiB free alongside TTS, so stt
-restarts independently. Raise it and stt stops fitting beside TTS; drop it
-below ~0.42 and it fails its own profiling.
-
-An open vLLM-Omni bug
-([#6946](https://github.com/vllm-project/vllm-omni/issues/6946)) reports slow
-creep on diffusion stages. Did not reproduce here; glance at `make status`
-after days of uptime.
-
-### Why stage 0 needs 0.50
-
-`TTS_STAGE0_GMU`/`TTS_STAGE1_GMU` are fractions of the **whole** card, and
-vLLM-Omni sizes the KV cache as `(total × fraction) − profiled_usage`, where
-profiled usage is 7.81 GiB weights + 2.42 GiB overhead = 10.23 GiB. So 0.42
-(10.08 GiB) is below the floor and crash-loops on `No available memory for the
-cache blocks`; 0.50 (11.78 GiB) leaves 1.55 GiB of KV = 15,632 tokens = 7.6
-concurrent 2048-frame requests against a target of 5. Don't go below ~0.48
-without also lowering `TTS_MAX_MODEL_LEN`.
-
-The "24 GB card required" in every guide is because the bundled deploy config
-asks for 80% of whatever it finds. The weights are 8 GB.
-
-### The same error, different cause
-
-`No available memory for the cache blocks` also appears when tts profiles
-while stt is still allocating: both size themselves from free VRAM at startup.
-`depends_on: stt: service_healthy` serializes them. Check timing before
-touching `TTS_STAGE0_GMU`.
+- **stt** is pinned by `STT_KV_CACHE_MEMORY_BYTES`. `STT_GPU_UTIL` reserves
+  nothing: it is vLLM's startup admission check (free VRAM must exceed
+  `total × fraction`). It must sit above stt's own footprint and below what is
+  free once tts is up, or `compose restart stt` fails with `Free memory on
+  device ... is less than desired GPU memory utilization`.
+- **tts** stages are sized by `TTS_STAGE0_GMU` / `TTS_STAGE1_GMU`, fractions of
+  the **whole** card. vLLM-Omni gives stage 0 a KV cache of
+  `total × fraction − profiled usage`; below the profiled usage it crash-loops
+  on `No available memory for the cache blocks`.
+- The same error also appears when tts profiles while stt is still allocating.
+  `depends_on: stt: service_healthy` serializes them; check start order before
+  touching `TTS_STAGE0_GMU`.
 
 ## GPU 1: the language model
 
-`LLM_GPU_UTIL=0.93` is upstream's default and assumes an empty card.
+`LLM_GPU_UTIL=0.93` is upstream's default and assumes an empty card. The KV
+pool is pinned by bytes, so `LLM_MAX_MODEL_LEN` changes no memory. The vision
+tower is dropped; `VISION=1` in `LLM_EXTRA_ARGS` restores it.
 
-| | VRAM |
-|---|---|
-| Weights + draft head + drafter | 15.02 GiB |
-| KV pool (pinned by bytes) | 5.20 GiB = 57,381 tokens |
-| CUDA graphs | 1.14 GiB |
-| Idle → after traffic | 22,614 → 23,062 MiB |
-
-The vision tower is dropped (`--language-model-only`, 0.86 GiB); `VISION=1` in
-`LLM_EXTRA_ARGS` restores it.
-
-**The pool is pinned by bytes, not derived from utilization.** The V2 runner's
-profiled activation peak swings ~1 GiB between starts, so a fraction would make
-the margin non-deterministic. Consequences: `LLM_MAX_MODEL_LEN` changes no
-memory, and load cannot move the number (3 × 21k requests: zero preemptions,
-they queue).
-
-The pool came in 22% below upstream's arithmetic (69,758 predicted). Trust the
-boot log.
-
-### Do not raise the KV pool
-
-Upstream measured on this card: +150 MiB ran, +200 MiB threw
-`OutOfMemoryError` on the first real batch, after `/health` was already 200.
+**Do not raise the KV pool.** Upstream reports that a small increase boots
+healthy and then OOMs on the first real batch.
 
 ## If it OOMs
 
-1. `TTS_MAX_MODEL_LEN` → 1536
-2. `TTS_MAX_NUM_SEQS` → 3
-3. `STT_KV_CACHE_MEMORY_BYTES` → 2 GiB
+1. `TTS_MAX_MODEL_LEN` down
+2. `TTS_MAX_NUM_SEQS` down
+3. `STT_KV_CACHE_MEMORY_BYTES` down
 
-## Re-measuring
+## Finding out
 
-`VLLM_LOGGING_LEVEL=DEBUG` on tts prints:
-
-```
-Profiling fallback (PID .., GPU 0): requested=11.78, profiled=10.23, available=1.55
-```
+| Question | How |
+|---|---|
+| Current usage per card | `make status` |
+| Per-process usage | `nvidia-smi --query-compute-apps=pid,used_memory --format=csv` |
+| tts stage 0: requested vs profiled vs KV | `VLLM_LOGGING_LEVEL=DEBUG` on tts, grep `Profiling fallback` |
+| LLM KV pool size | `docker compose logs llm \| grep "GPU KV cache size"` |
+| stt headroom for a restart | `make status` with tts up, compare free memory with `total × STT_GPU_UTIL` |
+| Steady state | `make status` after a round of `make bench` |

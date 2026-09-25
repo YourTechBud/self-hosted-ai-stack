@@ -16,86 +16,69 @@ make voices                         # list the presets
 uv run scripts/speak.py "Bonjour" --voice fr_female -o bonjour.wav
 ```
 
-`response_format`: `wav`, `mp3`, `flac`, `pcm`, `opus`.
+`response_format`: `wav`, `mp3`, `flac`, `pcm`, `opus`. Preset voices only;
+`make voices` lists them.
 
-### Playground
+**Streaming:** `"stream": true`, `"stream_format": "audio"`,
+`"response_format": "pcm"` (add the wav header yourself, as
+`scripts/speak.py` does). Omit `stream_format` for SSE. The WebSocket at
+`/v1/audio/speech/stream` takes text incrementally, for piping from an LLM;
+each `input.done` is synthesised as a separate request.
 
-[http://localhost:8000/playground/](http://localhost:8000/playground/), one
-static file (`playground/index.html`) served by nginx from the API's origin so
-it needs no CORS and no `--allowed-origins`. Tabs: Generate (one POST, every
-format), Stream (raw bytes or SSE, time-to-first-audio measured), WebSocket
-(`/v1/audio/speech/stream`, text pushed word by word), Batch. Advanced panel
-exposes `seed`, `max_new_tokens`, `initial_codec_chunk_frames`, and the
-`extra_params` the engine honours (`temperature`, `top_p`, `top_k`,
-`cfg_alpha`); a "trim start" slider cuts the leading noise client-side.
+**Playground:** [localhost:8000/playground/](http://localhost:8000/playground/),
+one static file served from the API's origin (no CORS). With `VLLM_API_KEY`
+set, paste it into the gear icon; the WebSocket sends it as `?api_key=`, which
+the gateway turns back into the header.
 
-With `VLLM_API_KEY` set, paste it into the gear icon once; it lives in
-localStorage. The WebSocket route sends it as `?api_key=` because browsers
-cannot set handshake headers; the gateway turns it back into the header.
+## Sampling
 
-### Voices
+`cfg_alpha` (classifier-free guidance toward the chosen voice) is set by
+`TTS_CFG_ALPHA`, through a deploy-YAML overlay (`configs:` in
+`docker-compose.yml`) because `--stage-overrides` drops
+`default_sampling_params`. HTTP requests can override it with
+`"extra_params": {"cfg_alpha": x}`; the WebSocket and batch routes cannot.
 
-20 presets only (no cloning): `neutral_male`, `neutral_female`, `casual_male`,
-`casual_female`, `cheerful_female`, `ar_male`, and male/female for `de_`,
-`es_`, `fr_`, `hi_`, `it_`, `nl_`, `pt_`. The server also exposes `default`.
-`scripts/speak.py` defaults to `casual_female`.
+To find out which sampling parameters actually take effect, read
+`vllm_omni/model_executor/models/voxtral_tts/` in the tts container. To compare
+values, set `extra_params.cfg_alpha` in the playground.
 
-### Streaming
+## Loudness
 
-`"stream": true`, `"stream_format": "audio"`, `response_format: "pcm"`. First
-chunk is 5 frames (400 ms), then 25-frame (2 s) chunks. `wav` streaming is
-accepted by the schema but the engine asserts on this model and 500s, so use
-`pcm` and add the header yourself as `scripts/speak.py` does. The WebSocket at
-`/v1/audio/speech/stream` accepts text incrementally, for piping from an LLM.
+`router/speech.py` levels every speech route on the way out, streaming
+included: a slow gain rider toward `TTS_LEVEL_TARGET_DB`, then a peak limiter.
+Both look only backwards, so chunks are forwarded as they arrive. One leveller
+spans a whole WebSocket connection, so consecutive flushes stay close in level.
+Non-streaming and batch responses are fetched as wav, levelled, then encoded to
+the requested format.
 
-## Known defects
+To hear the raw engine output, set `TTS_LEVELLING=0` and restart the router.
 
-- **First 200–600 ms is noise.** Upstream defect, no fix
-  ([discussion #20](https://huggingface.co/mistralai/Voxtral-4B-TTS-2603/discussions/20)).
-  Trim client-side (`scripts/speak.py --trim-ms 300`).
-- **No voice cloning**: the open checkpoint ships without the encoder; `ref_audio` 400s.
-- **`seed` is ignored.**
-- **German number words are skipped** in longer sentences. Upstream won't-fix.
+## Upstream defects
+
+- Leading noise at the start of each clip
+  ([#20](https://huggingface.co/mistralai/Voxtral-4B-TTS-2603/discussions/20)):
+  `scripts/speak.py --trim-ms` or the playground's trim slider.
+- No voice cloning: the open checkpoint ships without the encoder.
 
 ## Why vLLM-Omni, not plain vLLM
 
-Two-stage pipeline: stage 0 is the 3.4B backbone + 390M acoustic transformer
-(7.81 GiB), stage 1 the 300M codec decoder (~0.6 GiB). Plain vLLM loads it as
-a causal LM and dies on the missing `acoustic_transformer`. vLLM-Omni ships
-Voxtral as a registered pipeline; it is also the only supported runtime
-(`transformers` support was closed unmerged).
+Voxtral TTS is a two-stage pipeline (backbone + acoustic transformer, then a
+codec decoder). Plain vLLM loads it as a causal LM and fails on the missing
+`acoustic_transformer`; vLLM-Omni ships it as a registered pipeline.
 
 Needed in `docker-compose.yml`: `entrypoint: ["vllm","serve"]` (the image has
-none), `ipc: host` (stages share audio via `/dev/shm`; 64 MB stalls), `--omni`.
+none), `ipc: host` (stages pass audio through `/dev/shm`), `--omni`.
 
 Deliberately not passed:
 
-- `--tokenizer_mode` etc.: already set per stage in the bundled
-  `voxtral_tts.yaml`, auto-discovered from the model name.
-- `--gpu-memory-utilization`: silently ignored in `--omni` mode; the per-stage
-  YAML wins. Use `--stage-overrides`. See [vram.md](vram.md).
-- `--dtype`: stage 1 hard-codes bf16; float16 crashes.
+- `--tokenizer_mode` etc.: set per stage in the bundled `voxtral_tts.yaml`.
+- `--gpu-memory-utilization`: ignored in `--omni` mode; use `--stage-overrides`.
+- `--dtype`: stage 1 hard-codes bf16.
 
-## Why it is not quantized
+## Finding out
 
-No FP8/INT8/AWQ/GPTQ CUDA checkpoint exists (only MLX and GGUF). bf16 fits the
-budget anyway. And this card has no FP8 hardware, so FP8 would run as W8A16, a
-bandwidth trick TTS doesn't need at these batch sizes; published 3090 numbers
-show even int4 bought under 10%, and TTS is sensitive to weight error.
-`--quantization fp8` (backbone only, on the fly) saves ~2 GB if VRAM ever runs
-out; untested on Ampere.
-
-## Measured performance
-
-RTX 3090, bf16, sharing with STT. 479 chars → ~30 s of speech:
-
-| Concurrency | p50 | Aggregate RTF |
-|---|---|---|
-| 1 | 7.22 s | 4.4x |
-| 3 | 7.60 s | 11.3x |
-| 5 | 8.23 s | 12.5x |
-
-Streaming TTFA: 160 ms at 1, 365 ms at 5 (Mistral quotes 70 ms on an H200).
-Five concurrent costs ~14% per request for ~3x throughput. Under contention
-with 3 concurrent STT requests, p50 goes 7.9 → 19.1 s; nothing OOMs.
-`make bench-tts` reproduces it.
+| Question | How |
+|---|---|
+| Latency, throughput, time to first audio | `make bench-tts` |
+| Is it quantizable? | Search the Hub for CUDA quantized builds of the checkpoint |
+| Stage config the engine actually resolved | `docker compose exec tts cat /etc/voxtral/tts-deploy.yaml`, and the bundled YAML it names |

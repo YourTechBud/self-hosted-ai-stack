@@ -2,9 +2,9 @@
 
 `mistralai/Voxtral-Mini-3B-2507`, served by vLLM on GPU 0 as `voxtral`.
 
-Default checkpoint is RedHat's FP8 build: ~1.6x faster than bf16, no measurable
-quality difference. `STT_MODEL` can point at the bf16 original; clients don't
-notice because `STT_SERVED_MODEL_NAME` keeps the name stable.
+The default checkpoint is RedHat's FP8 build. `STT_MODEL` can point at the
+bf16 original; clients don't notice because `STT_SERVED_MODEL_NAME` keeps the
+name stable.
 
 ## Using it
 
@@ -24,52 +24,32 @@ with open("audio.wav", "rb") as f:
         model="voxtral", file=f, temperature=0.0).text)
 ```
 
-Use `temperature=0.0`. wav, mp3, m4a, flac, ogg work. `response_format` is
-`json` or `text`; `verbose_json` is rejected for this model.
+Use `temperature=0.0`. `response_format` is `json` or `text`.
 
 ## Non-obvious flags (docker-compose.yml)
 
 - **`--tokenizer_mode` / `--config_format` / `--load_format` = `mistral`**:
   Voxtral ships in Mistral's native format; all three are required.
 - **`--kv-cache-memory-bytes` instead of `--gpu-memory-utilization`**: absolute
-  bytes, because a fraction would silently expand into whatever TTS hasn't
-  claimed on the shared card. It overrides the fraction, so both is confusing.
-- **`--kernel-config={"linear_backend":"marlin"}`**: `auto` picks the `humming`
-  JIT backend, whose NVRTC compile is flaky on sm_86 (cold start fails, then
-  self-heals on restart). FP8 checkpoint only.
+  bytes, because a fraction would expand into whatever TTS hasn't claimed on
+  the shared card.
+- **`--kernel-config={"linear_backend":"marlin"}`**: `auto` picks a JIT backend
+  with unreliable cold starts on sm_86. FP8 checkpoint only.
 
 ## Tuning
 
-Three settings describe one ceiling and must move together:
+`STT_MAX_MODEL_LEN`, `VLLM_MAX_AUDIO_DECODE_DURATION_S` and
+`STT_KV_CACHE_MEMORY_BYTES` describe one ceiling (audio is 12.5 tokens/s);
+move them together, or one silently becomes the real limit. Read
+[vram.md](vram.md) before raising the KV pool.
 
-| | Default | Meaning |
-|---|---|---|
-| `STT_MAX_MODEL_LEN` | 8192 | tokens per request; 12.5 audio tok/s ≈ 6 min |
-| `VLLM_MAX_AUDIO_DECODE_DURATION_S` | 360 | hard reject above this |
-| `STT_KV_CACHE_MEMORY_BYTES` | 3 GiB | ~120 KiB/token → 3 full-length requests |
+## Finding out
 
-Model limit is ~30 min (`STT_MAX_MODEL_LEN=32768`). See [vram.md](vram.md)
-before raising the KV pool.
+| Question | How |
+|---|---|
+| Latency and real-time factor vs concurrency | `make bench-stt` |
+| FP8 vs bf16 | Point `STT_MODEL` at each, `make bench-stt`, compare transcripts |
+| Does a second replica help? | Add one behind an nginx `least_conn` upstream, `make bench-stt` |
 
-## Measured performance
-
-RTX 3090, FP8, sharing the card with TTS. RTF = audio seconds per wall second.
-
-| Clip | Concurrency | p50 | RTF |
-|---|---|---|---|
-| 11 s | 1 | 0.20 s | 53.6x |
-| 11 s | 3 | 0.23 s | 142.6x |
-| 3.4 min | 1 | 4.67 s | 43.4x |
-| 3.4 min | 3 | 5.36 s | 111.0x |
-
-Latency barely moves with concurrency, so throughput scales ~linearly to 3.
-Under contention with TTS, STT holds 68.8x RTF and TTS absorbs the slowdown.
-`make bench-stt` reproduces it. Bench against `samples/speech.mp3`; the
-synthetic `long.wav`/`fivemin.wav` repeat an 11 s clip and the model loops on
-the repetition, so they read far worse than real audio.
-
-## Scaling out
-
-One replica is plenty. A second `stt` on GPU 1 behind an nginx `least_conn`
-upstream was measured at ~10% gain at this load, so it isn't here, and GPU 1
-now holds the LLM.
+Benchmark on real speech (`samples/speech.mp3`); the synthetic long samples
+repeat one clip, which the model loops on.

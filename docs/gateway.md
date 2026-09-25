@@ -10,7 +10,8 @@ every healthcheck passes, so it serves the whole stack or nothing.
 
 | Path | Goes to |
 |---|---|
-| `/v1/audio/speech`, `/v1/audio/speech/...` (WebSocket), `/v1/audio/voices`, `/v1/audio/generate` | tts |
+| `/v1/audio/speech`, `/v1/audio/speech/batch`, `/v1/audio/speech/stream` (WebSocket) | router → tts, loudness-levelled on the way out |
+| `/v1/audio/voices`, `/v1/audio/generate` | tts |
 | `/v1/chat/completions`, `/tokenize`, `/detokenize` | router → the engine the `model` field names |
 | `/v1/models`, `/health`, `/metrics`, `/version`, `/load` | router (asks every engine, merges) |
 | `/playground/` | static files; `/` redirects here |
@@ -22,13 +23,17 @@ is the only place the gateway touches a credential.
 
 ## Why there is a router
 
-The engines are general vLLM servers with a large overlapping API. nginx hands
-a path to one of them, so before the router `/v1/models` listed one model,
-`/health` was green with tts dead, and `/metrics` showed 354 of 2,005 series.
+The engines are general vLLM servers with a large overlapping API, and nginx
+can hand a path to only one of them. Without the router, `/v1/models`,
+`/health` and `/metrics` would each describe a single engine.
 
-Audio stays in nginx on purpose: the 900 s timeouts, 256 MB uploads, unbuffered
-duplex streaming and WebSocket upgrade are the hard parts and nginx already
-does them. Text is cheap to relay and the body has to be parsed anyway.
+Audio uploads stay in nginx on purpose: the 900 s timeouts, 256 MB uploads and
+unbuffered streaming are the hard parts and nginx already does them. Text is
+cheap to relay and the body has to be parsed anyway.
+
+Synthesised speech is the exception. It passes through `router/speech.py` so
+its loudness can be levelled (see [tts.md](tts.md#loudness)), which nginx
+cannot do. It is processed chunk by chunk, so streaming is preserved.
 
 **Adding an engine** means adding it to `ROUTER_UPSTREAMS` and nothing else.
 Model names are discovered from each engine's `/v1/models`, so they cannot
@@ -61,8 +66,7 @@ reads `model` and proxies to the engine that serves it.
 - Streaming is relayed as raw bytes; SSE framing belongs to the engine.
 - **Client disconnect cancels the generation.** Without this the engine keeps
   decoding an abandoned answer while holding one of `LLM_MAX_NUM_SEQS`, which
-  surfaces as mysterious queueing. `make check-cancel` verifies it, and refuses
-  to pass if the generation had already finished.
+  surfaces as mysterious queueing. `make check-cancel` verifies it.
 - Two timeouts: `ROUTER_TIMEOUT_S` (10 s) for metadata, where slow means wedged;
   `ROUTER_INFERENCE_TIMEOUT_S` (900 s) for inference, matching nginx's
   `proxy_read_timeout` since the shorter would decide.

@@ -78,6 +78,10 @@ services:
       # The only memory dial that works in --omni mode: --gpu-memory-utilization
       # is silently overridden by the per-stage YAML. docs/vram.md.
       - --stage-overrides={"0":{"gpu_memory_utilization":${TTS_STAGE0_GMU},"max_model_len":${TTS_MAX_MODEL_LEN},"max_num_seqs":${TTS_MAX_NUM_SEQS}},"1":{"gpu_memory_utilization":${TTS_STAGE1_GMU},"max_num_seqs":${TTS_MAX_NUM_SEQS}}}
+      # Sampling defaults. --stage-overrides silently drops
+      # default_sampling_params, so they go in a deploy YAML layered on the
+      # bundled one (configs: below). docs/tts.md.
+      - --deploy-config=/etc/voxtral/tts-deploy.yaml
       - --host=0.0.0.0
       - --port=8000
     deploy:
@@ -87,6 +91,9 @@ services:
             - driver: nvidia
               device_ids: ["0"]
               capabilities: [gpu]
+    configs:
+      - source: tts-deploy
+        target: /etc/voxtral/tts-deploy.yaml
     # Both engines size their KV cache from free VRAM at startup. Starting in
     # parallel is a race ("No available memory for the cache blocks"), so tts
     # waits until stt's footprint is fixed.
@@ -168,6 +175,9 @@ services:
       - ROUTER_UPSTREAMS=stt=http://stt:8000,tts=http://tts:8000,llm=http://llm:8000
       - ROUTER_TIMEOUT_S=${ROUTER_TIMEOUT_S}
       - ROUTER_INFERENCE_TIMEOUT_S=${ROUTER_INFERENCE_TIMEOUT_S}
+      # Loudness levelling of synthesised speech. router/speech.py
+      - TTS_LEVELLING=${TTS_LEVELLING}
+      - TTS_LEVEL_TARGET_DB=${TTS_LEVEL_TARGET_DB}
     healthcheck:
       # /healthz reports this process only. /health turns 503 when an engine
       # dies, which would restart the router (and the gateway that waits on it).
@@ -197,6 +207,19 @@ services:
         condition: service_healthy
       router:
         condition: service_healthy
+
+configs:
+  # Overlay on the deploy YAML vLLM-Omni ships for Voxtral: only what differs.
+  # Absolute base path, so it breaks loudly (not silently) if an image bump
+  # moves Python or the file.
+  tts-deploy:
+    content: |
+      base_config: /usr/local/lib/python3.12/dist-packages/vllm_omni/deploy/voxtral_tts.yaml
+      stages:
+        - stage_id: 0
+          default_sampling_params:
+            extra_args:
+              cfg_alpha: ${TTS_CFG_ALPHA}
 
 volumes:
   # JIT kernel caches only; safe to delete (~15 min recompile). Weights live in
