@@ -19,9 +19,12 @@ uv run scripts/speak.py "Bonjour" --voice fr_female -o bonjour.wav
 `response_format`: `wav`, `mp3`, `flac`, `pcm`, `opus`. Preset voices only;
 `make voices` lists them.
 
-**Streaming:** `"stream": true`, `"stream_format": "audio"`,
-`"response_format": "pcm"` (add the wav header yourself, as
-`scripts/speak.py` does). Omit `stream_format` for SSE. The WebSocket at
+**Streaming:** `"stream": true`, `"stream_format": "audio"`, with
+`"response_format"` `pcm` or `wav`. Omit `stream_format` for SSE. Streamed wav
+has a header with both sizes set to `0xFFFFFFFF` (unknown length, as OpenAI
+sends it); on SSE the header arrives as its own first `speech.audio.delta`. The
+engine's own wav streaming fails on this model, so the router asks for pcm and
+adds the header itself. Other formats are rejected when streaming. The WebSocket at
 `/v1/audio/speech/stream` takes text incrementally, for piping from an LLM;
 each `input.done` is synthesised as a separate request.
 

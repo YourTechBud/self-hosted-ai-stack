@@ -23,6 +23,7 @@ import io
 import json
 import math
 import os
+import struct
 
 import httpx
 import numpy as np
@@ -260,6 +261,16 @@ async def _speech_once(client, request, body) -> Response:
 
 
 async def _speech_stream(client, request, body) -> Response:
+    """Stream pcm or wav, levelled chunk by chunk.
+
+    wav is always fetched as pcm and given its header here: the engine's own wav
+    streaming asserts on this model (its first chunk carries no sample rate), and
+    fails after the 200 has gone out, so a raw stream just comes back empty. Done
+    even with levelling off, since the passthrough would be that empty stream.
+    """
+    fmt = body.get("response_format") or "wav"
+    if fmt == "wav":
+        body = {**body, "response_format": "pcm"}
     upstream = await client.send(
         client.build_request("POST", f"{TTS_URL}/v1/audio/speech", json=body,
                              headers=_headers(request), timeout=INFERENCE_TIMEOUT),
@@ -273,17 +284,15 @@ async def _speech_stream(client, request, body) -> Response:
                         media_type=upstream.headers.get("content-type"), headers=_relayed(upstream))
 
     content_type = upstream.headers.get("content-type", "")
-    fmt = body.get("response_format") or "wav"
     leveller = Leveller()
 
     if content_type.startswith("text/event-stream"):
-        chunks = _level_sse(upstream.aiter_raw(), leveller)
-    elif fmt == "pcm":
-        chunks = _level_raw(upstream.aiter_raw(), leveller)
+        chunks = _level_sse(upstream.aiter_raw(), leveller, fmt)
+    elif fmt == "wav":
+        chunks = _with_wav_header(_level_raw(upstream.aiter_raw(), leveller))
+        content_type = "audio/wav"
     else:
-        # Raw wav streaming: the engine asserts on it for this model, so it
-        # never gets here in practice. Pass it through rather than guess.
-        chunks = upstream.aiter_raw()
+        chunks = _level_raw(upstream.aiter_raw(), leveller)
 
     async def relay():
         # As in app.py: closing the upstream when the client leaves is what
@@ -299,28 +308,64 @@ async def _speech_stream(client, request, body) -> Response:
                              media_type=content_type or None, headers=_relayed(upstream))
 
 
+def _wav_header() -> bytes:
+    """The header the engine's _create_wav_header writes for a stream: both sizes
+    0xFFFFFFFF, since the length is not known yet (OpenAI streams wav the same way)."""
+    unknown = 0xFFFFFFFF
+    return struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", unknown, b"WAVE", b"fmt ", 16,
+                       1, 1, SAMPLE_RATE, SAMPLE_RATE * 2, 2, 16, b"data", unknown)
+
+
+async def _with_wav_header(chunks):
+    """Header on the first audio, not before it, as the engine does: a request
+    that fails before any audio stays an empty body, the same as pcm."""
+    header = _wav_header()
+    async for chunk in chunks:
+        if chunk:
+            yield header + chunk
+            break
+    async for chunk in chunks:
+        yield chunk
+
+
 async def _level_raw(chunks, leveller: Leveller):
     async for chunk in chunks:
         yield leveller.process(chunk)
 
 
-async def _level_sse(chunks, leveller: Leveller):
+async def _level_sse(chunks, leveller: Leveller, fmt: str):
     """Rewrite the base64 audio inside speech.audio.delta events.
+
+    For wav the engine was asked for pcm, so every delta is relabelled, and the
+    header goes out as a delta of its own ahead of the first one, which is where
+    the engine would put it.
 
     Events are buffered only up to their blank-line terminator, and the engine
     writes each one in a single piece, so this holds nothing back in practice.
     """
+    header = _wav_header() if fmt == "wav" else b""
     buffer = b""
     async for chunk in chunks:
         buffer += chunk
         while b"\n\n" in buffer:
             event, buffer = buffer.split(b"\n\n", 1)
-            yield _level_sse_event(event, leveller) + b"\n\n"
+            event, is_audio = _level_sse_event(event, leveller, fmt)
+            if is_audio and header:
+                yield _sse_delta(header, fmt)
+                header = b""
+            yield event + b"\n\n"
     if buffer:
         yield buffer
 
 
-def _level_sse_event(event: bytes, leveller: Leveller) -> bytes:
+def _sse_delta(audio: bytes, fmt: str) -> bytes:
+    payload = {"type": "speech.audio.delta", "audio": base64.b64encode(audio).decode("ascii"),
+               "response_format": fmt}
+    return b"event: speech.audio.delta\ndata: " + json.dumps(payload, separators=(",", ":")).encode() + b"\n\n"
+
+
+def _level_sse_event(event: bytes, leveller: Leveller, fmt: str) -> tuple[bytes, bool]:
+    """(the event, levelled if it carries audio; whether it did)."""
     lines = event.split(b"\n")
     for i, line in enumerate(lines):
         if not line.startswith(b"data:"):
@@ -328,14 +373,15 @@ def _level_sse_event(event: bytes, leveller: Leveller) -> bytes:
         try:
             payload = json.loads(line[5:])
         except ValueError:
-            return event
+            return event, False
         kind = payload.get("type")
         if kind == "speech.audio.delta" and payload.get("response_format", "pcm") == "pcm":
             audio = base64.b64decode(payload.get("audio") or "")
             payload["audio"] = base64.b64encode(leveller.process(audio)).decode("ascii")
+            payload["response_format"] = fmt
             lines[i] = b"data: " + json.dumps(payload, separators=(",", ":")).encode()
-            return b"\n".join(lines)
-    return event
+            return b"\n".join(lines), True
+    return event, False
 
 
 @router.post("/v1/audio/speech/batch")
