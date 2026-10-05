@@ -1,20 +1,9 @@
-"""Loudness levelling for everything tts produces.
+"""Loudness levelling for everything tts produces, on the way out.
 
-Voxtral comes out quiet (about -36 dBFS RMS on speech), sags 1-2 dB over a long
-clip, and lands up to +-3 dB apart from one request to the next -- which on the
-WebSocket means every flush, since each input.done is synthesised as its own
-request and clients piping an LLM flush per sentence. No engine setting fixes
-any of that, so it is fixed here, on the way out. docs/tts.md has the measurements.
-
-Everything must keep streaming, so the usual two-pass loudness normalisation
-(measure the whole clip, then scale it) is out: the end of the clip does not
-exist yet when the first chunk has to leave. Instead each stream gets a
-Leveller: a slow gain rider that keeps speech near a target RMS, followed by a
-peak limiter so the extra gain never clips. Both look only backwards, so they
-add no latency; each chunk leaves as soon as it arrives.
-
-This is the one place audio passes through Python. It is cheap: 24 kHz mono
-s16 is 48 KB/s per stream, a few hundred numpy calls per second of audio.
+The engine's output is quiet and drifts within and between requests. Speech
+must keep streaming, so instead of two-pass normalisation each stream gets a
+Leveller: a slow gain rider toward a target RMS, then a peak limiter. Both look
+only backwards, so each chunk leaves as soon as it arrives.
 """
 
 import asyncio
@@ -35,11 +24,7 @@ from websockets.exceptions import ConnectionClosed
 
 SAMPLE_RATE = 24000  # Voxtral is always mono 24 kHz.
 
-# Off = byte-for-byte passthrough, for comparing against the raw engine.
-LEVELLING = os.environ.get("TTS_LEVELLING", "1") not in ("0", "false", "")
-
-# Speech RMS to hold, in dBFS. -20 sits near the -19 LUFS usually asked of
-# mono spoken word; the engine's own output is around -36.
+# Speech RMS to hold, in dBFS.
 TARGET_DB = float(os.environ.get("TTS_LEVEL_TARGET_DB", "-20"))
 
 # Where the level estimate starts, so the first chunk already gets the right
@@ -87,7 +72,7 @@ class Leveller:
     def __init__(self):
         self.level_pow = 10 ** (INITIAL_DB / 10)  # smoothed speech power
         self.limiter = 1.0
-        self.gain = self._ride_gain() if LEVELLING else 1.0
+        self.gain = self._ride_gain()
         self.odd_byte = b""  # chunks can split a sample in half
 
     def _ride_gain(self) -> float:
@@ -99,8 +84,6 @@ class Leveller:
         """Level one chunk of s16le, all of it: nothing is held back, so there
         is never a tail to flush. A chunk that ends mid-block just makes that
         last block short; the state carries on regardless."""
-        if not LEVELLING:
-            return pcm
         pcm = self.odd_byte + pcm
         cut = len(pcm) - len(pcm) % 2
         pcm, self.odd_byte = pcm[:cut], pcm[cut:]
@@ -181,8 +164,6 @@ def level_file(data: bytes, fmt: str, out_fmt: str | None = None,
     """Level a complete encoded file, optionally continuing a stream's state,
     and optionally re-encoding it as another format."""
     out_fmt = out_fmt or fmt
-    if not LEVELLING and out_fmt == fmt:
-        return data
     pcm, rate = _decode(data, fmt)
     return _encode((leveller or Leveller()).process(pcm), rate, out_fmt)
 
@@ -251,10 +232,10 @@ async def _speech_once(client, request, body) -> Response:
     fmt = body.get("response_format") or "wav"
     if fmt not in FORMATS and fmt != "pcm":
         fmt = "wav"  # the engine does the same with an unknown format
-    upstream = {**body, "response_format": "wav"} if LEVELLING else body
+    upstream = {**body, "response_format": "wav"}
     reply = await client.post(f"{TTS_URL}/v1/audio/speech", json=upstream,
                               headers=_headers(request), timeout=INFERENCE_TIMEOUT)
-    if reply.status_code >= 400 or not LEVELLING:
+    if reply.status_code >= 400:
         return Response(reply.content, status_code=reply.status_code,
                         media_type=reply.headers.get("content-type"), headers=_relayed(reply))
     return Response(level_file(reply.content, "wav", fmt), media_type=media_type(fmt), headers=_relayed(reply))
@@ -265,8 +246,7 @@ async def _speech_stream(client, request, body) -> Response:
 
     wav is always fetched as pcm and given its header here: the engine's own wav
     streaming asserts on this model (its first chunk carries no sample rate), and
-    fails after the 200 has gone out, so a raw stream just comes back empty. Done
-    even with levelling off, since the passthrough would be that empty stream.
+    fails after the 200 has gone out, so a raw stream just comes back empty.
     """
     fmt = body.get("response_format") or "wav"
     if fmt == "wav":
@@ -393,7 +373,7 @@ async def speech_batch(request: Request):
         return body
     items = body.get("items")
     wanted: list[str] = []
-    if LEVELLING and isinstance(items, list):
+    if isinstance(items, list):
         default = body.get("response_format") or "wav"
         body = {**body, "response_format": "wav",
                 "items": [{**item, "response_format": "wav"} if isinstance(item, dict) else item

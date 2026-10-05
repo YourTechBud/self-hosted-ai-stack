@@ -1,34 +1,25 @@
 # The memory budget
 
-Two GPUs, both full: GPU 0 holds stt + tts, GPU 1 holds the llm alone. Neither
-has room for anything else. Plan against steady state after first traffic, not
-fresh boot: the CUDA caching allocator keeps freed blocks.
+In the default layout both GPUs are full: GPU 0 holds stt + tts, GPU 1 the LLM.
+Plan against steady state after first traffic, not fresh boot.
 
-## GPU 0: the audio models
+## GPU 0
 
-Each engine's footprint is fixed at startup, so load does not grow it.
-
-- **stt** is pinned by `STT_KV_CACHE_MEMORY_BYTES`. `STT_GPU_UTIL` reserves
-  nothing: it is vLLM's startup admission check (free VRAM must exceed
-  `total × fraction`). It must sit above stt's own footprint and below what is
-  free once tts is up, or `compose restart stt` fails with `Free memory on
-  device ... is less than desired GPU memory utilization`.
+- **stt** is sized by `STT_KV_CACHE_MEMORY_BYTES`. `STT_GPU_UTIL` sizes
+  nothing: it is vLLM's startup check (free VRAM must exceed `total ×
+  fraction`). It must sit above stt's footprint and below what is free once tts
+  is up, or restarting stt alone fails.
 - **tts** stages are sized by `TTS_STAGE0_GMU` / `TTS_STAGE1_GMU`, fractions of
-  the **whole** card. vLLM-Omni gives stage 0 a KV cache of
-  `total × fraction − profiled usage`; below the profiled usage it crash-loops
-  on `No available memory for the cache blocks`.
-- The same error also appears when tts profiles while stt is still allocating.
-  `depends_on: stt: service_healthy` serializes them; check start order before
-  touching `TTS_STAGE0_GMU`.
+  the whole card. Too low and stage 0 crash-loops on `No available memory for
+  the cache blocks`.
+- That error also appears if tts profiles while stt is still allocating, which
+  is why tts waits for stt to be healthy.
 
-## GPU 1: the language model
+## GPU 1
 
-`LLM_GPU_UTIL=0.93` is upstream's default and assumes an empty card. The KV
-pool is pinned by bytes, so `LLM_MAX_MODEL_LEN` changes no memory. The vision
-tower is dropped; `VISION=1` in `LLM_EXTRA_ARGS` restores it.
-
-**Do not raise the KV pool.** Upstream reports that a small increase boots
-healthy and then OOMs on the first real batch.
+The launcher assumes an empty card. Its KV pool is pinned by bytes, so
+`LLM_MAX_MODEL_LEN` changes no memory. Upstream warns that raising the pool
+boots fine and then OOMs on the first real batch.
 
 ## If it OOMs
 
@@ -40,9 +31,7 @@ healthy and then OOMs on the first real batch.
 
 | Question | How |
 |---|---|
-| Current usage per card | `make status` |
-| Per-process usage | `nvidia-smi --query-compute-apps=pid,used_memory --format=csv` |
-| tts stage 0: requested vs profiled vs KV | `VLLM_LOGGING_LEVEL=DEBUG` on tts, grep `Profiling fallback` |
-| LLM KV pool size | `docker compose logs llm \| grep "GPU KV cache size"` |
-| stt headroom for a restart | `make status` with tts up, compare free memory with `total × STT_GPU_UTIL` |
-| Steady state | `make status` after a round of `make bench` |
+| Usage per card | `make status` |
+| Per process | `nvidia-smi --query-compute-apps=pid,used_memory --format=csv` |
+| tts stage 0 profiling | `VLLM_LOGGING_LEVEL=DEBUG` on tts, grep `Profiling fallback` |
+| Room to restart stt | `make status` with tts up; compare free memory with `total × STT_GPU_UTIL` |

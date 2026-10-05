@@ -1,30 +1,22 @@
-# TEMPORARY throughput profile, layered on docker-compose.yml: the LLM on BOTH
-# cards in HyperQwen's batch mode, stt and tts off. `make up-batch` enters it,
-# `make up` returns to the default layout. docs/llm.md, "Batch profile".
-#
-# One independent engine per card behind a least-connections balancer, not one
-# engine at --tensor-parallel-size 2: upstream measures TP=2 on 2x3090 at LOWER
-# aggregate batch throughput than a single card (its docs/reproductions), and
-# prefill -- the cost here -- is a fixed per-engine budget that only a second
-# engine doubles.
+# Batch layout, layered on docker-compose.yml by `make up-batch`: the LLM in
+# HyperQwen's batch mode on both GPUs, one engine per card behind a
+# least-connections balancer. stt and tts are off. docs/llm.md
 
 x-llm-batch: &llm-batch
   command: ["batch"]
   environment:
-    # Single-user controls; batch mode warns about them when set.
+    # Blank the default layout's settings so upstream's batch defaults apply.
     - SPEC=
     - CTX=
-    - MAX_LEN=${LLM_BATCH_MAX_MODEL_LEN}
-    - MAX_SEQS=${LLM_BATCH_MAX_NUM_SEQS}
-    - GPU_UTIL=${LLM_BATCH_GPU_UTIL}
-    - INT8_ACT=${LLM_BATCH_INT8_ACT}
-    - INT8_LAYERS=${LLM_BATCH_INT8_LAYERS}
-    # ipc: host shares /dev/shm between the two engines, and each launcher's
-    # stale-region reaper only sees its own container (upstream docs/multi-gpu.md).
+    - MAX_LEN=
+    - MAX_SEQS=
+    # Upstream's batch default: int8 activations on the MLP layers.
+    - INT8_ACT=int8
+    - INT8_LAYERS=mlp
+    # Both engines share /dev/shm via ipc: host; neither may reap the other's.
     - VLLM_OFFLOAD_KEEP_SHM=1
 
 services:
-  # Off for the duration: the batch engine needs a whole card.
   stt:
     profiles: [audio]
   tts:
@@ -33,7 +25,6 @@ services:
   llm:
     <<: *llm-batch
 
-  # Second engine, GPU 0. Same checkpoint, cache volume and settings.
   llm-gpu0:
     extends:
       file: docker-compose.yml
@@ -47,8 +38,7 @@ services:
             - driver: nvidia
               device_ids: ["0"]
               capabilities: [gpu]
-    # Boot after GPU 1, so the cold JIT runs once into llm-cache and this
-    # engine reuses it instead of both compiling into it at the same time.
+    # After GPU 1's engine, so it reuses that engine's JIT cache.
     depends_on:
       llm:
         condition: service_healthy
@@ -73,7 +63,7 @@ services:
 
   router:
     environment:
-      # tts stays listed: router/speech.py looks it up by name at import.
+      # tts stays listed: router/speech.py needs it at import.
       - ROUTER_UPSTREAMS=stt=http://stt:8000,tts=http://tts:8000,llm=http://llm-lb:8000
 
   gateway:
@@ -84,9 +74,6 @@ services:
         condition: service_healthy
 
 configs:
-  # least_conn, not round robin: requests differ in length by 10x, so the engine
-  # with fewer open requests is the one with spare prefill. Shared prefixes now
-  # split across two caches -- the cost of the second card.
   llm-lb:
     content: |
       worker_processes 1;
@@ -106,7 +93,6 @@ configs:
               proxy_set_header Connection "";
               proxy_buffering off;
               proxy_request_buffering off;
-              # Must match ROUTER_INFERENCE_TIMEOUT_S, like the gateway.
               proxy_read_timeout 900s;
               proxy_send_timeout 900s;
               location / { proxy_pass http://llm; }

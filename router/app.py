@@ -1,29 +1,5 @@
-"""The composition layer behind the gateway.
-
-nginx can route a request, but it cannot fan one out and merge the replies, and
-it cannot read a JSON body to decide where a request should go. Those two gaps
-are the entire reason this service exists.
-
-The engines are all general vLLM servers with a large overlapping API surface,
-and nginx can only hand any given path to one of them -- so everything the
-others know goes unreported. `/v1/models` listed one model of three; `/health`
-went green while part of the stack was dead; `/metrics` hid most of the series.
-So one half of this file asks every engine and merges the answers.
-
-The other half dispatches. `/v1/chat/completions`, `/tokenize` and
-`/detokenize` exist on every engine and name their target in the request body,
-so routing them by path sent every one to whichever engine owned the path --
-text generation included, which went to a speech model. These read the `model`
-field and proxy to the engine that actually serves it.
-
-Audio going IN (speech-to-text uploads) still stays in nginx. The 900 s
-timeouts, the 256 MB uploads and the unbuffered streaming are the hard parts
-and nginx already does them correctly. Text is a different trade: an SSE token
-stream is small and one-directional, and a body has to be parsed here anyway
-to know where it goes.
-
-Synthesised speech coming OUT is the exception, and it lives in speech.py: it
-has to be loudness-levelled, which nginx cannot do. It is 48 KB/s per stream.
+"""What nginx cannot do: merge replies from every engine, and dispatch on the
+request body's `model` field. Speech output lives in speech.py. docs/gateway.md
 """
 
 import asyncio
@@ -41,21 +17,12 @@ import speech
 # What prometheus_client emits, and what a scraper expects back.
 PROMETHEUS_CONTENT_TYPE = "text/plain; version=1.0.0; charset=utf-8"
 
-# The label stamped on every merged sample to say which engine it came from.
-# NOT "engine": stt's vLLM already uses that for the engine-core index
-# (engine="0"), and a repeated label name makes the sample unparseable. Every
-# engine was checked for this one; if a future engine claims it too, the
-# symptom is a scrape that fails to parse, so change it here.
+# Not "engine": stt's vLLM already uses that label.
 UPSTREAM_LABEL = "upstream"
 
 
 def _parse_upstreams(raw: str) -> list[tuple[str, str]]:
-    """"name=url,name=url" -> [(name, url)], order preserved.
-
-    Order is the order things appear in a merged response, so it is worth
-    keeping stable: clients that just take data[0] shouldn't see it move
-    around between restarts.
-    """
+    """"name=url,name=url" -> [(name, url)], order preserved."""
     upstreams = []
     for item in raw.split(","):
         item = item.strip()
@@ -68,26 +35,15 @@ def _parse_upstreams(raw: str) -> list[tuple[str, str]]:
 
 UPSTREAMS = _parse_upstreams(os.environ["ROUTER_UPSTREAMS"])
 
-# These are metadata calls against containers on the same bridge network. If an
-# engine can't answer in a few seconds it is busy or wedged, and either way the
-# right move is to report it unreachable rather than hold the client open.
-TIMEOUT_S = float(os.environ.get("ROUTER_TIMEOUT_S", "10"))
-
-# Inference is the opposite case and needs its own budget, which is why there
-# are two numbers here rather than one compromise. On a NON-streaming request
-# not a single byte arrives until the whole generation is finished, so this has
-# to cover prefill plus decode of a full-context request. On a streaming one it
-# applies per read instead, and the engine's SSE keep-alive (every 30 s) resets
-# it through a long prefill. Matched to nginx's proxy_read_timeout, since both
-# sit in this path and the shorter value would be the one that decided.
-INFERENCE_TIMEOUT_S = float(os.environ.get("ROUTER_INFERENCE_TIMEOUT_S", "900"))
+# Metadata calls: slower than this means wedged.
+TIMEOUT_S = 10.0
+# Inference: matches nginx's proxy_read_timeout, since the shorter would decide.
+INFERENCE_TIMEOUT_S = 900.0
 INFERENCE_TIMEOUT = httpx.Timeout(INFERENCE_TIMEOUT_S, connect=10.0)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # One client for the process, so connections to the engines are pooled
-    # rather than re-established on every poll.
     async with httpx.AsyncClient(timeout=TIMEOUT_S) as client:
         app.state.client = client
         yield
@@ -95,9 +51,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
-# /v1/audio/speech, /v1/audio/speech/batch, and the WebSocket. Needs the tts
-# entry in ROUTER_UPSTREAMS; addressed by name because nginx sends every
-# speech request here, whatever `model` says.
+# nginx sends every speech request here, whatever `model` says.
 speech.TTS_URL = dict(UPSTREAMS)["tts"]
 speech.INFERENCE_TIMEOUT = INFERENCE_TIMEOUT
 app.include_router(speech.router)
@@ -108,11 +62,7 @@ app.include_router(speech.router)
 # --------------------------------------------------------------------------
 
 def _forwarded_headers(request: Request) -> dict:
-    """The engines enforce VLLM_API_KEY themselves; this service doesn't check
-    it, it just carries the header through, exactly as nginx does elsewhere.
-    /health and /metrics are unauthenticated upstream, so a scraper that sends
-    no key still works.
-    """
+    """The engines enforce VLLM_API_KEY; this only carries the header."""
     if authorization := request.headers.get("authorization"):
         return {"authorization": authorization}
     return {}
@@ -161,9 +111,7 @@ def _unavailable(names: list[str]) -> JSONResponse:
 async def list_models(request: Request):
     replies = await _fan_out(request, "/v1/models")
 
-    # The engines share one key, so an auth failure on one is an auth failure
-    # everywhere. Pass it straight back: answering 200 with an empty list would
-    # be an empty list for the wrong reason.
+    # One shared key: an auth failure anywhere is an auth failure everywhere.
     for reply in replies:
         if isinstance(reply, httpx.Response) and reply.status_code in (401, 403):
             return JSONResponse(_json(reply), status_code=reply.status_code)
@@ -177,16 +125,11 @@ async def list_models(request: Request):
             unreachable.append(name)
             continue
         for model in _json(reply).get("data", []):
-            # Two engines serving the same --served-model-name would make the
-            # list ambiguous; first one configured wins.
             if (model_id := model.get("id")) not in seen:
                 seen.add(model_id)
                 data.append(model)
 
-    # A model that is down is a model that is not serving, so it is simply
-    # absent from the list -- that is the honest answer, and it is why this
-    # isn't a hardcoded response. But nothing answering at all is a broken
-    # stack rather than an empty one, and it should not look like success.
+    # Nothing answering is a broken stack, not an empty list.
     if unreachable and not data:
         return _unavailable(unreachable)
 
@@ -195,13 +138,7 @@ async def list_models(request: Request):
 
 @app.get("/health")
 async def health(request: Request):
-    """The health of the stack, not of one engine.
-
-    This used to reach stt alone, so it stayed green with tts dead -- a check
-    that reports success while half the service is down is worse than no check.
-    503 if any engine is failing, so a dumb monitor that only reads the status
-    code still gets the right answer; the body says which one.
-    """
+    """503 if any engine is failing; the body says which."""
     replies = await _fan_out(request, "/health")
 
     engines = {}
@@ -222,24 +159,13 @@ async def health(request: Request):
 
 @app.get("/healthz")
 async def healthz():
-    """This process's own liveness, and nothing else.
-
-    Kept separate from /health on purpose: the container healthcheck polls this
-    one. If it polled the merged /health, a dead engine would mark the *router*
-    unhealthy and restart it, which helps nobody and would take the gateway
-    down with it.
-    """
+    """This process only; the container healthcheck polls it."""
     return {"status": "ok"}
 
 
 @app.get("/version")
 async def version(request: Request):
-    """Per engine, because there is no single answer.
-
-    stt runs vllm/vllm-openai and tts runs vllm/vllm-omni, which are pinned
-    separately and genuinely differ. Reporting one number for the stack meant
-    reporting the wrong one for one of the two.
-    """
+    """Per engine: they run different vLLM builds."""
     replies = await _fan_out(request, "/version")
 
     engines = {}
@@ -254,11 +180,7 @@ async def version(request: Request):
 
 @app.get("/load")
 async def load(request: Request):
-    """Total in-flight work across the stack, and the split.
-
-    The top-level key is the same `server_load` the engines use, so a client
-    that already reads that field keeps working and just gets the whole number.
-    """
+    """Summed `server_load`, plus the split."""
     replies = await _fan_out(request, "/load")
 
     engines: dict[str, dict | None] = {}
@@ -286,14 +208,7 @@ async def load(request: Request):
 # --------------------------------------------------------------------------
 
 def _label_sample(line: str, engine: str) -> str:
-    """Add upstream="<name>" to one sample line's label set.
-
-    vLLM's own series carry model_name and so are already distinguishable, but
-    the http_request_* families don't carry anything that differs between the
-    two engines -- and two identical series in one scrape is a malformed
-    exposition. Labelling every sample is simpler than deciding family by
-    family, and it makes {upstream="tts"} a selector you can actually use.
-    """
+    """Add upstream="<name>" to one sample line's label set."""
     # An OpenMetrics exemplar hangs off the end after " # "; leave it alone.
     body, separator, exemplar = line.partition(" # ")
 
@@ -311,16 +226,8 @@ def _label_sample(line: str, engine: str) -> str:
 
 
 def _merge_metrics(scrapes: list[tuple[str, str]]) -> str:
-    """Fold several exposition documents into one valid document.
-
-    Two things make this more than concatenation. 85 of the metric names exist
-    on both engines, and a repeated HELP or TYPE line for the same name makes
-    the scrape invalid -- so only the first engine's declaration is kept. And
-    every sample of a family has to sit in one group under that declaration,
-    so the samples are collected per family across all engines rather than
-    emitted engine by engine. Appending one document to another parses, but
-    yields each shared family twice.
-    """
+    """Fold several exposition documents into one valid document: each family
+    declared once, with every engine's samples grouped under it."""
     order: list[str] = []                      # families, first-seen order
     meta: dict[str, dict[str, str]] = {}       # family -> {"HELP": line, "TYPE": line}
     samples: dict[str, list[str]] = {}         # family -> samples from every engine
@@ -359,13 +266,8 @@ def _merge_metrics(scrapes: list[tuple[str, str]]) -> str:
 
 @app.get("/metrics")
 async def metrics(request: Request):
-    """Every engine's series in one scrape.
-
-    This used to reach stt alone, which meant two thirds of the series on this
-    box were invisible to any scraper. A failing engine does NOT fail the
-    scrape -- it is reported as voxtral_router_upstream_up 0, which is the
-    thing worth alerting on and is lost if the endpoint just errors.
-    """
+    """Every engine's series in one scrape. A dead engine shows as
+    voxtral_router_upstream_up 0 instead of failing the scrape."""
     replies = await _fan_out(request, "/metrics")
 
     scrapes: list[tuple[str, str]] = []
@@ -391,31 +293,20 @@ async def metrics(request: Request):
 # Dispatch: the endpoints that name their engine in the body
 # --------------------------------------------------------------------------
 
-# model id -> (upstream name, base url). DISCOVERED from each engine's own
-# /v1/models rather than configured here, so it cannot drift from the
-# *_SERVED_MODEL_NAME values in .env, and a fourth engine needs nothing but its
-# ROUTER_UPSTREAMS entry. Rebuilt on a miss, so a model that appears when a slow
-# engine finally finishes booting is picked up without restarting this process.
+# model id -> (upstream name, base url), discovered from each engine's
+# /v1/models and rebuilt on a miss.
 _routes: dict[str, tuple[str, str]] = {}
 
-# Model ids that more than one engine claims. Kept apart from _routes on
-# purpose: /v1/models resolves a clash by listing the first one, which is
-# cosmetic, but dispatching to a guess would silently run a request on the wrong
-# model. So a clashing name is served by neither.
+# Ids more than one engine claims: refused rather than guessed.
 _clashes: dict[str, list[str]] = {}
 
 _routes_lock = asyncio.Lock()
 _routes_built_at = 0.0
 
-# A miss rediscovers, but no more often than this. Without a floor, a client
-# looping on a misspelled model name turns every 404 into a fan-out across every
-# engine in the stack.
-REDISCOVER_MIN_INTERVAL_S = float(os.environ.get("ROUTER_REDISCOVER_S", "5"))
+# Floor between rediscoveries, so a client looping on a typo cannot fan out.
+REDISCOVER_MIN_INTERVAL_S = 5.0
 
-# Carried back from the engine so a request can be followed across the hop.
-# content-length and transfer-encoding are deliberately absent: the body is
-# re-framed here, so those are this process's to set, and a stale
-# content-length is exactly how a proxy truncates a response.
+# Not content-length: the body is re-framed here.
 RELAYED_RESPONSE_HEADERS = ("x-request-id",)
 
 
@@ -430,9 +321,7 @@ async def _rebuild_routes(request: Request) -> JSONResponse | None:
     global _routes_built_at
     replies = await _fan_out(request, "/v1/models")
 
-    # Every engine shares one key, so an auth failure is an auth failure
-    # everywhere. Hand it back rather than reporting the model as unknown --
-    # "not served here" would be true only in the most misleading sense.
+    # One shared key: hand an auth failure back rather than "unknown model".
     for reply in replies:
         if isinstance(reply, httpx.Response) and reply.status_code in (401, 403):
             return JSONResponse(_json(reply), status_code=reply.status_code)
@@ -453,8 +342,7 @@ async def _rebuild_routes(request: Request) -> JSONResponse | None:
             else:
                 routes[model_id] = (name, url)
 
-    # Replaced wholesale, not merged: a model an engine has stopped serving
-    # should vanish from the map, rather than linger and 502 every request.
+    # Replaced wholesale, so a model no longer served drops out.
     _routes.clear()
     _routes.update({k: v for k, v in routes.items() if k not in clashes})
     _clashes.clear()
@@ -482,7 +370,7 @@ async def _resolve(request: Request, model: str) -> tuple[str, str] | JSONRespon
         return _error(
             f"'{model}' is served by more than one engine "
             f"({', '.join(_clashes[model])}), so this gateway will not guess "
-            "which one you meant. Give them distinct *_SERVED_MODEL_NAME values.",
+            "which one you meant. Give them distinct --served-model-name values.",
             503, "service_unavailable")
 
     known = ", ".join(sorted(_routes)) or "none -- no engine is answering"
@@ -491,13 +379,7 @@ async def _resolve(request: Request, model: str) -> tuple[str, str] | JSONRespon
 
 
 def _dispatch_headers(request: Request) -> dict:
-    """What travels upstream on a dispatched request.
-
-    `accept-encoding` is deliberately dropped: the streaming path relays raw
-    bytes, so a gzipped response would have to be decoded here only to be
-    re-encoded. `host` and `content-length` are dropped because httpx sets
-    both, and a carried-over content-length is how a proxy truncates a body.
-    """
+    """No accept-encoding (raw bytes are relayed), host or content-length."""
     headers = _forwarded_headers(request)
     headers["content-type"] = request.headers.get("content-type", "application/json")
     if accept := request.headers.get("accept"):
@@ -519,8 +401,7 @@ async def _relay_stream(client: httpx.AsyncClient, url: str, body: bytes,
         stream=True,
     )
 
-    # An error is a short JSON body, not a stream. Read it here, so the client
-    # sees the engine's own message instead of a 200 that yields nothing.
+    # An error is a short JSON body, not a stream.
     if upstream.status_code >= 400:
         try:
             content = await upstream.aread()
@@ -531,20 +412,13 @@ async def _relay_stream(client: httpx.AsyncClient, url: str, body: bytes,
                         headers=_relayed(upstream))
 
     async def relay():
-        # aiter_raw, not aiter_lines or aiter_text: SSE framing belongs to the
-        # engine, and reassembling it here would buffer whole events onto the
-        # one path that cannot afford the latency.
+        # Raw bytes: SSE framing belongs to the engine.
         try:
             async for chunk in upstream.aiter_raw():
                 yield chunk
         finally:
-            # This also runs when the CLIENT goes away: Starlette cancels the
-            # generator, closing tears down the upstream connection, and vLLM
-            # aborts the generation it was running. That is what makes barge-in
-            # hand a slot back. Without it the engine keeps decoding an answer
-            # nobody will hear, holding one of LLM_MAX_NUM_SEQS and its
-            # recurrent-state pages until the stop token -- which looks like
-            # mysterious queueing, not like a leak. See docs/gateway.md.
+            # Also runs on client disconnect: closing upstream makes vLLM abort
+            # the generation and free its slot. `make check-cancel` verifies it.
             await upstream.aclose()
 
     return StreamingResponse(relay(), status_code=upstream.status_code,
@@ -574,8 +448,6 @@ async def _dispatch(request: Request, path: str) -> Response:
 
     model = parsed.get("model")
     if not isinstance(model, str) or not model:
-        # Before this service owned the path, an absent model still reached an
-        # engine, because nginx picked one. Now there is nothing to pick.
         return _error(
             f"'model' is required on {path}: this gateway fronts several "
             "engines and dispatches on it.", 400, "invalid_request_error")

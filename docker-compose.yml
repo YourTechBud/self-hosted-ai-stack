@@ -1,15 +1,16 @@
-# STT + TTS share GPU 0 (~95% full). The LLM has GPU 1 to itself. A router
-# merges/dispatches across engines and nginx fronts everything on one port.
-# Memory budget: docs/vram.md.
+# Default layout: stt + tts on GPU 0, the LLM alone on GPU 1, a router and an
+# nginx gateway on one port. docker-compose.batch.yml is the alternative.
+
+x-healthcheck: &healthcheck
+  test: ["CMD", "python3", "-c", "import urllib.request,sys; sys.exit(urllib.request.urlopen('http://localhost:8000/health', timeout=5).status != 200)"]
+  interval: 15s
+  timeout: 10s
 
 services:
-  # Voxtral Mini 3B (FP8). docs/stt.md
   stt:
-    # Official vLLM image + the audio libs it lacks (fails startup without soundfile).
+    # Official vLLM image + the audio libs it lacks.
     image: voxtral-vllm:local
-    build:
-      context: .
-      dockerfile: Dockerfile
+    build: .
     container_name: voxtral-stt
     ipc: host
     restart: unless-stopped
@@ -22,23 +23,18 @@ services:
       - HF_HUB_ENABLE_HF_TRANSFER=0
     command:
       - --model=${STT_MODEL}
-      - --served-model-name=${STT_SERVED_MODEL_NAME}
-      # Voxtral ships in Mistral's native format; all three are required.
+      - --served-model-name=voxtral
       - --tokenizer_mode=mistral
       - --config_format=mistral
       - --load_format=mistral
       - --max-model-len=${STT_MAX_MODEL_LEN}
       - --max-num-seqs=${STT_MAX_NUM_SEQS}
-      - --max-num-batched-tokens=${STT_MAX_NUM_BATCHED_TOKENS}
-      # Startup admission cap, checked before the KV cache is sized. Without it
-      # vLLM demands 0.92 of the WHOLE card and stt only boots on an empty GPU.
+      - --max-num-batched-tokens=8192
       - --gpu-memory-utilization=${STT_GPU_UTIL}
-      # What actually fixes the footprint; the cap above only gates startup.
       - --kv-cache-memory-bytes=${STT_KV_CACHE_MEMORY_BYTES}
-      - --mm-processor-cache-gb=${STT_MM_PROCESSOR_CACHE_GB}
-      - --limit-mm-per-prompt={"audio":${STT_LIMIT_AUDIO}}
-      # marlin: `auto` picks a JIT backend with flaky cold starts on sm_86.
-      - --kernel-config={"linear_backend":"${STT_LINEAR_BACKEND}"}
+      - --mm-processor-cache-gb=0
+      - --limit-mm-per-prompt={"audio":1}
+      - --kernel-config={"linear_backend":"marlin"}
       - --host=0.0.0.0
       - --port=8000
     deploy:
@@ -49,20 +45,14 @@ services:
               device_ids: ["0"]
               capabilities: [gpu]
     healthcheck:
-      test: ["CMD", "python3", "-c", "import urllib.request,sys; sys.exit(0) if urllib.request.urlopen('http://localhost:8000/health', timeout=5).status==200 else sys.exit(1)"]
-      interval: 15s
-      timeout: 10s
+      <<: *healthcheck
       retries: 40
       start_period: 600s
 
-  # Voxtral 4B TTS (bf16), same card. docs/tts.md
   tts:
-    # Two-stage pipeline that plain vLLM cannot run; vLLM-Omni ships it registered.
     image: vllm/vllm-omni:v0.28.0
     container_name: voxtral-tts
-    # This image declares no entrypoint.
     entrypoint: ["vllm", "serve"]
-    # Stages pass audio through /dev/shm; the default 64 MB stalls under load.
     ipc: host
     restart: unless-stopped
     volumes:
@@ -72,15 +62,9 @@ services:
       - HF_HUB_ENABLE_HF_TRANSFER=0
     command:
       - --model=${TTS_MODEL}
-      - --served-model-name=${TTS_SERVED_MODEL_NAME}
-      # Multi-stage engine; without it the load dies on a missing 'acoustic_transformer'.
+      - --served-model-name=voxtral-tts
       - --omni
-      # The only memory dial that works in --omni mode: --gpu-memory-utilization
-      # is silently overridden by the per-stage YAML. docs/vram.md.
       - --stage-overrides={"0":{"gpu_memory_utilization":${TTS_STAGE0_GMU},"max_model_len":${TTS_MAX_MODEL_LEN},"max_num_seqs":${TTS_MAX_NUM_SEQS}},"1":{"gpu_memory_utilization":${TTS_STAGE1_GMU},"max_num_seqs":${TTS_MAX_NUM_SEQS}}}
-      # Sampling defaults. --stage-overrides silently drops
-      # default_sampling_params, so they go in a deploy YAML layered on the
-      # bundled one (configs: below). docs/tts.md.
       - --deploy-config=/etc/voxtral/tts-deploy.yaml
       - --host=0.0.0.0
       - --port=8000
@@ -94,103 +78,74 @@ services:
     configs:
       - source: tts-deploy
         target: /etc/voxtral/tts-deploy.yaml
-    # Both engines size their KV cache from free VRAM at startup. Starting in
-    # parallel is a race ("No available memory for the cache blocks"), so tts
-    # waits until stt's footprint is fixed.
+    # Starting beside stt races for VRAM. docs/vram.md
     depends_on:
       stt:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python3", "-c", "import urllib.request,sys; sys.exit(0) if urllib.request.urlopen('http://localhost:8000/health', timeout=5).status==200 else sys.exit(1)"]
-      interval: 15s
-      timeout: 10s
+      <<: *healthcheck
       retries: 60
       start_period: 900s
 
-  # Qwen3.8-27B (W4A16), alone on GPU 1. docs/llm.md
   llm:
-    # Prebuilt HyperQwen image (patched vLLM 0.28.0 + KVarN + prep pipeline).
-    # Pulled, not vendored: nothing here needs the upstream source.
     image: ghcr.io/syv-ai/hyperqwen:latest
     container_name: voxtral-llm
-    # Speculative-decoding workers pass tensors through /dev/shm.
     ipc: host
     restart: unless-stopped
-    # Let vLLM tear the engine down cleanly; same value upstream ships.
     stop_grace_period: 30s
     volumes:
-      # Prepared checkpoint (~21 GB), filled by `make prepare-llm`.
       - ${LLM_MODELS_DIR}:/app/models
-      # torch.compile / Triton / FlashInfer JIT output (~15 min to rebuild).
+      # JIT kernel caches; safe to delete, slow to rebuild.
       - llm-cache:/cache
     environment:
-      # Everything cached between boots lands under $HOME; must be the volume.
       - HOME=/cache
       - VLLM_API_KEY=${VLLM_API_KEY}
       - HF_TOKEN=${HF_TOKEN:-}
-      # Upstream defaults to 18020; every engine here serves on 8000.
       - PORT=8000
       - SPEC=${LLM_SPEC}
       - CTX=${LLM_CTX}
-      - PREFIX_CACHE=${LLM_PREFIX_CACHE}
+      - PREFIX_CACHE=1
+      - GPU_UTIL=0.95
+      # int8 activations off: faster prefill, but trades quality.
+      - INT8_ACT=
       - MAX_LEN=${LLM_MAX_MODEL_LEN}
       - MAX_SEQS=${LLM_MAX_NUM_SEQS}
-      - GPU_UTIL=${LLM_GPU_UTIL}
-      - INT8_ACT=${LLM_INT8_ACT}
-      - INT8_LAYERS=${LLM_INT8_LAYERS}
-      - PREFILL_ATTN=${LLM_PREFILL_ATTN}
-      - DFLASH_TOKENS=${LLM_DFLASH_TOKENS}
-      # Appended after the launcher's own args, so repeated flags win. Overrides
-      # the hardcoded served name, turns reasoning off by default (.env) and
-      # makes structured (JSON) output compact. vLLM refuses that under the
-      # default `auto` backend, so xgrammar is pinned. JSON with no spaces: the
-      # launchers word-split this. Batch inherits it via llm / llm-gpu0.
-      - EXTRA_ARGS=--served-model-name ${LLM_SERVED_MODEL_NAME} --default-chat-template-kwargs ${LLM_DEFAULT_CHAT_TEMPLATE_KWARGS} --structured-outputs-config {"backend":"xgrammar","disable_any_whitespace":true} ${LLM_EXTRA_ARGS}
+      # Appended after the launcher's args, so these win. docs/llm.md
+      # JSON with no spaces: the launcher word-splits this.
+      - EXTRA_ARGS=--served-model-name qwen qwen3.8-27b --default-chat-template-kwargs {"enable_thinking":false} --structured-outputs-config {"backend":"xgrammar","disable_any_whitespace":true} ${LLM_EXTRA_ARGS}
     deploy:
       resources:
         reservations:
           devices:
             - driver: nvidia
-              # Needs ~93% of a whole card; cannot share GPU 0.
               device_ids: ["1"]
               capabilities: [gpu]
-    # No depends_on: alone on its card, so no VRAM race with stt.
     healthcheck:
       # This image ships curl, not python3.
       test: ["CMD", "curl", "-sf", "http://127.0.0.1:8000/health"]
       interval: 15s
       timeout: 10s
       retries: 40
-      # ~15 min of JIT on a cold cache; plus the 21 GB download on a first run.
       start_period: 1800s
 
-  # Merges /v1/models, /health, /metrics, /version, /load across engines and
-  # dispatches body-routed endpoints on the `model` field. docs/gateway.md
+  # docs/gateway.md
   router:
     image: voxtral-router:local
-    build:
-      context: ./router
+    build: ./router
     container_name: voxtral-router
     restart: unless-stopped
     environment:
-      # Order = order in merged responses. Model names are discovered from each
-      # engine's /v1/models, so adding an engine means adding it here only.
+      # Adding an engine means adding it here only.
       - ROUTER_UPSTREAMS=stt=http://stt:8000,tts=http://tts:8000,llm=http://llm:8000
-      - ROUTER_TIMEOUT_S=${ROUTER_TIMEOUT_S}
-      - ROUTER_INFERENCE_TIMEOUT_S=${ROUTER_INFERENCE_TIMEOUT_S}
-      # Loudness levelling of synthesised speech. router/speech.py
-      - TTS_LEVELLING=${TTS_LEVELLING}
       - TTS_LEVEL_TARGET_DB=${TTS_LEVEL_TARGET_DB}
     healthcheck:
-      # /healthz reports this process only. /health turns 503 when an engine
-      # dies, which would restart the router (and the gateway that waits on it).
-      test: ["CMD", "python3", "-c", "import urllib.request,sys; sys.exit(0) if urllib.request.urlopen('http://localhost:8000/healthz', timeout=5).status==200 else sys.exit(1)"]
+      # /healthz, not /health: a dead engine must not restart the router.
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; sys.exit(urllib.request.urlopen('http://localhost:8000/healthz', timeout=5).status != 200)"]
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 10s
 
-  # The only published port. docs/gateway.md
   gateway:
     image: nginx:1.27-alpine
     container_name: voxtral-gateway
@@ -200,7 +155,7 @@ services:
     volumes:
       - ./nginx/gateway.conf:/etc/nginx/nginx.conf:ro
       - ./playground:/usr/share/nginx/playground:ro
-    # Port opens only once everything is healthy, so clients never see half a stack.
+    # The port opens only once the whole stack is healthy.
     depends_on:
       stt:
         condition: service_healthy
@@ -212,9 +167,7 @@ services:
         condition: service_healthy
 
 configs:
-  # Overlay on the deploy YAML vLLM-Omni ships for Voxtral: only what differs.
-  # Absolute base path, so it breaks loudly (not silently) if an image bump
-  # moves Python or the file.
+  # Overlay on vLLM-Omni's bundled Voxtral deploy YAML. docs/tts.md
   tts-deploy:
     content: |
       base_config: /usr/local/lib/python3.12/dist-packages/vllm_omni/deploy/voxtral_tts.yaml
@@ -225,6 +178,4 @@ configs:
               cfg_alpha: ${TTS_CFG_ALPHA}
 
 volumes:
-  # JIT kernel caches only; safe to delete (~15 min recompile). Weights live in
-  # LLM_MODELS_DIR so `compose down -v` cannot remove them.
   llm-cache:
