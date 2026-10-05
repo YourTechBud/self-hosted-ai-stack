@@ -53,6 +53,19 @@ dispatcher whose value is having none.
   prefix cache.
 - `thinking_token_budget` is rejected under `LLM_SPEC=dflash2`; it needs `mtp`.
 
+## Structured output is compact
+
+Both profiles pass
+`--structured-outputs-config {"backend":"xgrammar","disable_any_whitespace":true}`
+(hardcoded in `docker-compose.yml`), so `response_format` JSON and forced tool
+calls come back without newlines or indentation: fewer tokens, nothing for a
+client to strip. Free-text replies are unaffected. The backend is pinned
+because vLLM refuses `disable_any_whitespace` under the default `auto` and the
+engine will not boot.
+
+To check it took effect, look for `disable_any_whitespace` in the engine's
+startup args: `docker logs voxtral-llm 2>&1 | grep disable_any_whitespace`.
+
 ## Using it well
 
 - **Prefill dominates cold latency**, so keep voice prompts short.
@@ -74,6 +87,38 @@ Off on purpose:
   prompt verbatim, and shrinks the KV pool.
 - **`LLM_CTX=long`/`huge`**: longer context, slower; suits a load-once,
   ask-many RAG front end, not this pipeline.
+
+## Batch profile (temporary)
+
+For a throughput test: `make up-batch` runs the LLM on **both** cards in
+HyperQwen's batch mode and stops stt and tts. `make up` returns to the default
+layout. Settings are `LLM_BATCH_*` in `.env`; the overlay is
+`docker-compose.batch.yml`.
+
+- **One engine per card, not tensor parallelism.** Each card runs its own
+  engine, and `llm-lb` (nginx, least connections) spreads requests between
+  them. Prefill is a fixed per-engine budget, and only a second engine doubles
+  it. Upstream's own 2x3090 reproductions show `--tensor-parallel-size 2`
+  losing aggregate batch throughput to a single card (HyperQwen
+  `docs/reproductions/README.md`, `docs/multi-gpu.md`).
+- **Batch mode trades latency for throughput**: no speculative decoding, fp8
+  KV, 64 slots, longer context. Per-request decode is slower; the total scales
+  with concurrency. `LLM_SPEC`/`LLM_CTX` do not apply.
+- **int8 activations are on** (`LLM_BATCH_INT8_ACT`), upstream's batch default.
+  This is the quality trade the default layout keeps off; empty both
+  `LLM_BATCH_INT8_*` to compare.
+- **Speech endpoints are down** for the duration; `/health` reports stt and tts
+  unreachable.
+- **Shared prompt prefixes split across two caches**, so the per-engine prefix
+  hit rate drops.
+- **First boot JITs from cold** (batch mode compiles differently). GPU 0's engine
+  waits for GPU 1's, so it reuses that cache.
+
+| Question | How |
+|---|---|
+| Is each engine busy, queued, or idle? | `make logs-batch`, the `Running`/`Waiting` lines |
+| KV pool per engine | `docker compose -f docker-compose.yml -f docker-compose.batch.yml logs llm llm-gpu0 \| grep "GPU KV cache size"` |
+| Throughput at a given concurrency | upstream's `bench/run_benchmarks.sh batch`, via `docker compose exec llm` |
 
 ## Finding out
 

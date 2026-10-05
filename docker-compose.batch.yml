@@ -1,0 +1,114 @@
+# TEMPORARY throughput profile, layered on docker-compose.yml: the LLM on BOTH
+# cards in HyperQwen's batch mode, stt and tts off. `make up-batch` enters it,
+# `make up` returns to the default layout. docs/llm.md, "Batch profile".
+#
+# One independent engine per card behind a least-connections balancer, not one
+# engine at --tensor-parallel-size 2: upstream measures TP=2 on 2x3090 at LOWER
+# aggregate batch throughput than a single card (its docs/reproductions), and
+# prefill -- the cost here -- is a fixed per-engine budget that only a second
+# engine doubles.
+
+x-llm-batch: &llm-batch
+  command: ["batch"]
+  environment:
+    # Single-user controls; batch mode warns about them when set.
+    - SPEC=
+    - CTX=
+    - MAX_LEN=${LLM_BATCH_MAX_MODEL_LEN}
+    - MAX_SEQS=${LLM_BATCH_MAX_NUM_SEQS}
+    - GPU_UTIL=${LLM_BATCH_GPU_UTIL}
+    - INT8_ACT=${LLM_BATCH_INT8_ACT}
+    - INT8_LAYERS=${LLM_BATCH_INT8_LAYERS}
+    # ipc: host shares /dev/shm between the two engines, and each launcher's
+    # stale-region reaper only sees its own container (upstream docs/multi-gpu.md).
+    - VLLM_OFFLOAD_KEEP_SHM=1
+
+services:
+  # Off for the duration: the batch engine needs a whole card.
+  stt:
+    profiles: [audio]
+  tts:
+    profiles: [audio]
+
+  llm:
+    <<: *llm-batch
+
+  # Second engine, GPU 0. Same checkpoint, cache volume and settings.
+  llm-gpu0:
+    extends:
+      file: docker-compose.yml
+      service: llm
+    <<: *llm-batch
+    container_name: voxtral-llm-gpu0
+    deploy:
+      resources:
+        reservations:
+          devices: !override
+            - driver: nvidia
+              device_ids: ["0"]
+              capabilities: [gpu]
+    # Boot after GPU 1, so the cold JIT runs once into llm-cache and this
+    # engine reuses it instead of both compiling into it at the same time.
+    depends_on:
+      llm:
+        condition: service_healthy
+
+  llm-lb:
+    image: nginx:1.27-alpine
+    container_name: voxtral-llm-lb
+    restart: unless-stopped
+    configs:
+      - source: llm-lb
+        target: /etc/nginx/nginx.conf
+    depends_on:
+      llm:
+        condition: service_healthy
+      llm-gpu0:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  router:
+    environment:
+      # tts stays listed: router/speech.py looks it up by name at import.
+      - ROUTER_UPSTREAMS=stt=http://stt:8000,tts=http://tts:8000,llm=http://llm-lb:8000
+
+  gateway:
+    depends_on: !override
+      router:
+        condition: service_healthy
+      llm-lb:
+        condition: service_healthy
+
+configs:
+  # least_conn, not round robin: requests differ in length by 10x, so the engine
+  # with fewer open requests is the one with spare prefill. Shared prefixes now
+  # split across two caches -- the cost of the second card.
+  llm-lb:
+    content: |
+      worker_processes 1;
+      events { worker_connections 1024; }
+      http {
+          access_log off;
+          upstream llm {
+              least_conn;
+              server llm:8000;
+              server llm-gpu0:8000;
+              keepalive 32;
+          }
+          server {
+              listen 8000;
+              client_max_body_size 64m;
+              proxy_http_version 1.1;
+              proxy_set_header Connection "";
+              proxy_buffering off;
+              proxy_request_buffering off;
+              # Must match ROUTER_INFERENCE_TIMEOUT_S, like the gateway.
+              proxy_read_timeout 900s;
+              proxy_send_timeout 900s;
+              location / { proxy_pass http://llm; }
+          }
+      }

@@ -1,4 +1,4 @@
-.PHONY: up down restart logs logs-stt logs-tts logs-llm status health sample \
+.PHONY: up up-batch logs-batch down restart logs logs-stt logs-tts logs-llm status health sample \
         bench bench-stt bench-tts bench-llm speak voices ask prepare-llm \
         check-cancel bench-prefill bench-upstream playground
 
@@ -9,7 +9,13 @@ PY := uv run
 -include .env
 export
 
+# The temporary batch layout (docker-compose.batch.yml), for addressing its
+# extra services by name.
+BATCH := -f docker-compose.yml -f docker-compose.batch.yml
+
 up: sample          ## Start all three models and the gateway
+	@# Leaving the batch profile: free GPU 0 before stt and tts claim it.
+	docker compose $(BATCH) rm -sf llm-gpu0 llm-lb
 	docker compose up -d
 	@echo "Port 8000 opens once all three models are healthy (~2 min from cold)."
 	@echo "First run? 'make prepare-llm' first -- otherwise the 21 GB LLM"
@@ -21,8 +27,20 @@ up: sample          ## Start all three models and the gateway
 prepare-llm:        ## Download + requantize the LLM checkpoint (~21 GB, once)
 	docker compose run --rm llm prepare
 
+# TEMPORARY. `make up` returns to the default layout. docs/llm.md
+up-batch:           ## LLM on both GPUs in batch mode, audio models off
+	docker compose rm -sf stt tts
+	docker compose $(BATCH) up -d
+	@echo "First boot in batch mode JITs from cold (~15 min); GPU 0's engine starts"
+	@echo "once GPU 1's is healthy. Port 8000 opens after both. Follow: make logs-batch"
+	@docker compose $(BATCH) ps
+
+logs-batch:         ## Follow both batch-mode LLM engines
+	docker compose $(BATCH) logs -f llm llm-gpu0
+
 down:               ## Stop everything
-	docker compose down
+	@# --remove-orphans takes the batch profile's extra services too.
+	docker compose down --remove-orphans
 
 restart:            ## Restart every model server
 	docker compose restart stt tts llm

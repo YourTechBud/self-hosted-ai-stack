@@ -73,6 +73,7 @@ and read `VLLM_API_KEY` from `.env`.
 |---|---|
 | `make up` / `make down` / `make restart` | start / stop / restart |
 | `make prepare-llm` | download + requantize the LLM checkpoint (first run) |
+| `make up-batch` | temporary: LLM on both GPUs for throughput, audio off; `make up` to return ([llm.md](docs/llm.md#batch-profile-temporary)) |
 | `make health` / `make status` / `make logs` | models served / containers + GPU / logs (`logs-stt`, `-tts`, `-llm`) |
 | `make speak` / `make ask` / `make voices` | smoke tests, voice list |
 | `make check-cancel` | verify an abandoned request frees the engine's slot |

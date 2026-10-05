@@ -141,8 +141,11 @@ services:
       - PREFILL_ATTN=${LLM_PREFILL_ATTN}
       - DFLASH_TOKENS=${LLM_DFLASH_TOKENS}
       # Appended after the launcher's own args, so repeated flags win. Overrides
-      # the hardcoded served name and turns reasoning off by default (.env).
-      - EXTRA_ARGS=--served-model-name ${LLM_SERVED_MODEL_NAME} --default-chat-template-kwargs ${LLM_DEFAULT_CHAT_TEMPLATE_KWARGS} ${LLM_EXTRA_ARGS}
+      # the hardcoded served name, turns reasoning off by default (.env) and
+      # makes structured (JSON) output compact. vLLM refuses that under the
+      # default `auto` backend, so xgrammar is pinned. JSON with no spaces: the
+      # launchers word-split this. Batch inherits it via llm / llm-gpu0.
+      - EXTRA_ARGS=--served-model-name ${LLM_SERVED_MODEL_NAME} --default-chat-template-kwargs ${LLM_DEFAULT_CHAT_TEMPLATE_KWARGS} --structured-outputs-config {"backend":"xgrammar","disable_any_whitespace":true} ${LLM_EXTRA_ARGS}
     deploy:
       resources:
         reservations:
