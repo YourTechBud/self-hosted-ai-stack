@@ -6,17 +6,16 @@
 
 This is the one behaviour in the dispatch path that cannot be checked by
 reading the code, and whose failure mode is invisible: if a client disconnect
-does not propagate through the router to the engine, vLLM keeps decoding an
-answer nobody will read. The request holds one of `LLM_MAX_NUM_SEQS` and its
-recurrent-state pages until the stop token, so the symptom is that later
-requests queue for no visible reason -- it looks like load, not like a leak.
+does not propagate through the router to the engine, it keeps decoding an
+answer nobody will read. The request holds the LLM's only slot until the stop
+token, so the symptom is that later requests queue for no visible reason -- it looks like load, not like a leak.
 
 It matters here because the pipeline this stack serves does barge-in: a user
 interrupting mid-sentence is normal traffic, and every interruption abandons a
 generation.
 
 What it does: starts a long streaming generation, reads a few chunks, drops the
-connection, then watches the engine's own `num_requests_running` gauge. The
+connection, then watches the engine's own running-requests gauge. The
 gauge going back to zero is the engine confirming it aborted the work.
 """
 import argparse
@@ -36,8 +35,12 @@ def _headers(api_key):
     return headers
 
 
+# vLLM's name for the gauge, then llama.cpp's.
+GAUGES = ("vllm:num_requests_running", "llamacpp:requests_processing")
+
+
 def running(url, api_key, upstream):
-    """The engine's num_requests_running, via the merged /metrics scrape.
+    """The engine's running-requests gauge, via the merged /metrics scrape.
 
     Returns None when the series is absent, which is not the same as zero:
     an engine that reports no gauge cannot be used to prove anything, and the
@@ -53,8 +56,8 @@ def running(url, api_key, upstream):
     total = None
     for line in resp.text.splitlines():
         # Exact series name: a substring match would also catch any future
-        # *_num_requests_running_* family and silently change the number.
-        if line.startswith("#") or not line.startswith("vllm:num_requests_running"):
+        # family sharing the prefix and silently change the number.
+        if line.startswith("#") or not line.startswith(GAUGES):
             continue
         # The router stamps every merged sample with upstream="<name>", which is
         # what makes it possible to ask about one engine out of three.
@@ -75,9 +78,9 @@ def abandon(url, model, api_key, chunks_before_drop, max_tokens, probe):
                           "Write a long, detailed essay about the history of "
                           "computing. Take your time and be thorough."}],
             "stream": True, "max_tokens": max_tokens,
-            # Keep thinking out of it: the point is to abandon a generation
-            # that is visibly producing content, not one still deciding.
-            "chat_template_kwargs": {"enable_thinking": False}}
+            # Little thinking: the point is to abandon a generation that is
+            # visibly producing content, not one still deciding.
+            "reasoning_effort": "low"}
 
     resp = requests.post(f"{url}/v1/chat/completions", json=body,
                          headers=_headers(api_key), timeout=120, stream=True)
@@ -119,7 +122,7 @@ def abandon(url, model, api_key, chunks_before_drop, max_tokens, probe):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", default="http://localhost:8000")
-    ap.add_argument("--model", default="qwen")
+    ap.add_argument("--model", default="muse-glimmer")
     ap.add_argument("--upstream", default=None,
                     help="metrics label of the engine (default: infer from model)")
     ap.add_argument("--chunks", type=int, default=5,
@@ -136,7 +139,7 @@ def main():
 
     baseline = running(args.url, args.api_key, upstream)
     if baseline is None:
-        sys.exit(f"no num_requests_running series for upstream=\"{upstream}\"; "
+        sys.exit(f"no running-requests gauge for upstream=\"{upstream}\"; "
                  "cannot verify cancellation this way")
     print(f"engine   : {upstream}  (model {args.model})")
     print(f"baseline : {baseline:.0f} running")

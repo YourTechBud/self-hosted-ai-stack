@@ -5,20 +5,17 @@ Reports time to first token and decode rate, because those are the two numbers
 a real-time voice pipeline actually feels. Aggregate throughput matters much
 less when TTS starts speaking on the first sentence.
 
-    uv run scripts/bench_llm.py --concurrency 1 2 3
+    uv run scripts/bench_llm.py --concurrency 1 2
     uv run scripts/bench_llm.py --prompt-tokens 32000 --concurrency 1
-    uv run scripts/bench_llm.py --mix --concurrency 3     # 1 long + 2 short
+    uv run scripts/bench_llm.py --mix --concurrency 2     # 1 long + 1 short
     uv run scripts/bench_llm.py --reasoning medium        # cost of thinking
 
-`--mix` fires one near-full request beside small ones -- the shape a voice
-pipeline actually produces. Measured on this box, that does NOT preempt: the
-scheduler queues instead, so the cost of a full pool is waiting rather than
-recomputation. What does bite is prefill, which serializes across concurrent
-long prompts (~15-19 s for a cold 20k prompt).
+The engine runs one request at a time, so anything above concurrency 1 measures
+queueing. `--mix` fires one near-full request beside small ones -- the shape a
+voice pipeline actually produces.
 
-Pass --distinct whenever you care about the answer: without it, equal long
-prompts share cached KV blocks and are both served instantly AND stored once,
-so the pool looks much larger than it is. See docs/llm.md.
+Pass --distinct whenever you care about prefill: without it, equal long prompts
+are served from the prefix cache.
 """
 import argparse
 import json
@@ -63,23 +60,8 @@ def _headers(api_key):
 
 
 def _reasoning_payload(mode):
-    """Turn --reasoning into the request fields that control thinking.
-
-    Two different switches, which is worth keeping straight: `reasoning_effort`
-    sets HOW MUCH thinking, and `enable_thinking` (a chat-template kwarg)
-    decides WHETHER there is any. Sending an effort level is enough on its own
-    to turn reasoning on, because vLLM derives enable_thinking from it.
-
-    The server defaults to reasoning OFF, so "default" sends neither and shows
-    what a client that says nothing actually gets.
-    """
-    if mode == "default":
-        return {}
-    if mode == "off":
-        return {"chat_template_kwargs": {"enable_thinking": False}}
-    if mode == "on":
-        return {"chat_template_kwargs": {"enable_thinking": True}}
-    return {"reasoning_effort": mode}
+    """"default" sends nothing, so the model's own default (xhigh) applies."""
+    return {} if mode == "default" else {"reasoning_effort": mode}
 
 
 WORDS_PER_TOKEN = 0.8
@@ -157,34 +139,6 @@ def generate(url, model, prompt, api_key, timeout, reasoning, max_tokens):
             usage.get("prompt_tokens", 0))
 
 
-def preemptions(url, api_key):
-    """Total preemptions the engine reports, or None if unavailable.
-
-    Scraped from the merged /metrics rather than inferred from timings: a
-    preempted request recomputes its context and looks like a slow request,
-    which is indistinguishable from a busy one unless you ask.
-    """
-    try:
-        resp = requests.get(f"{url}/metrics", headers=_headers(api_key),
-                            timeout=15)
-        resp.raise_for_status()
-    except Exception:
-        return None
-    total = None
-    for line in resp.text.splitlines():
-        # Exactly this series. "preemption" also matches
-        # vllm:num_preemptions_created, which is a creation TIMESTAMP (~1.79e9),
-        # not a count -- summing it makes the total meaningless.
-        if line.startswith("#") or not line.startswith("vllm:num_preemptions_total"):
-            continue
-        try:
-            value = float(line.rsplit(" ", 1)[1])
-        except (IndexError, ValueError):
-            continue
-        total = value if total is None else total + value
-    return total
-
-
 def run_round(url, model, prompts, api_key, timeout, reasoning, max_tokens,
               conc):
     """Fire one request per prompt, at the given concurrency."""
@@ -214,25 +168,21 @@ def pct(sorted_vals, p):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", default="http://localhost:8000")
-    ap.add_argument("--model", default="qwen")
-    ap.add_argument("--concurrency", type=int, nargs="+", default=[1, 2, 3])
+    ap.add_argument("--model", default="muse-glimmer")
+    ap.add_argument("--concurrency", type=int, nargs="+", default=[1, 2])
     ap.add_argument("--requests", type=int, default=None,
                     help="requests per level (default: one per slot)")
     ap.add_argument("--prompt-tokens", type=int, default=0,
                     help="synthetic prompt of about this many tokens")
     ap.add_argument("--mix", action="store_true",
-                    help="one --prompt-tokens request, the rest short: the "
-                         "shape that tests the KV pool's real ceiling")
+                    help="one --prompt-tokens request, the rest short")
     ap.add_argument("--distinct", action="store_true",
-                    help="give every long request a different prefix, so they "
-                         "cannot share cached KV blocks. Without this, equal "
-                         "prompts are deduplicated and the pool looks larger "
-                         "than it is")
-    ap.add_argument("--reasoning", default="default",
-                    choices=["default", "off", "on", "low", "medium", "xhigh"],
-                    help="the server default is off, which is what these "
-                         "numbers should reflect; low/medium/xhigh turn it on")
-    ap.add_argument("--max-tokens", type=int, default=256)
+                    help="give every long request a different prefix, so "
+                         "none is served from the prefix cache")
+    ap.add_argument("--reasoning", default="low",
+                    choices=["default", "low", "medium", "high", "xhigh"],
+                    help="reasoning effort; default sends none")
+    ap.add_argument("--max-tokens", type=int, default=1024)
     ap.add_argument("--api-key", default=api_key_default())
     ap.add_argument("--timeout", type=float, default=900.0)
     ap.add_argument("--warmup", type=int, default=1)
@@ -269,8 +219,7 @@ def main():
     print(f"warmup     : {args.warmup} request(s) done\n")
 
     cols = (f"{'conc':>5}  {'n':>3}  {'TTFT p50':>9}  {'TTFT p95':>9}  "
-            f"{'tok/s/req':>10}  {'tok/s all':>10}  {'prompt tok':>10}  "
-            f"{'preempt':>8}")
+            f"{'tok/s/req':>10}  {'tok/s all':>10}  {'prompt tok':>10}")
     print(cols)
     print("-" * len(cols))
 
@@ -289,7 +238,6 @@ def main():
         else:
             prompts = [short_prompt] * n
 
-        before = preemptions(args.url, args.api_key)
         try:
             results, wall = run_round(args.url, args.model, prompts,
                                       args.api_key, args.timeout,
@@ -297,7 +245,6 @@ def main():
         except RuntimeError as exc:
             print(f"{conc:>5}  {n:>3}  FAILED: {exc}")
             continue
-        after = preemptions(args.url, args.api_key)
 
         ttfts = sorted(r[0] for r in results if r[0] is not None)
         per_req = [r[2] / r[1] for r in results if r[1] > 0]
@@ -305,19 +252,15 @@ def main():
         total_tokens = sum(r[2] for r in results)
         prompt_tok = max(r[4] for r in results)
 
-        delta = ("n/a" if before is None or after is None
-                 else f"{int(after - before)}")
         ttft_p50 = f"{pct(ttfts, 0.50):.2f}s" if ttfts else "-"
         ttft_p95 = f"{pct(ttfts, 0.95):.2f}s" if ttfts else "-"
         print(f"{conc:>5}  {n:>3}  {ttft_p50:>9}  {ttft_p95:>9}  "
               f"{statistics.mean(per_req) if per_req else 0:>10.1f}  "
               f"{total_tokens / wall if wall else 0:>10.1f}  "
-              f"{prompt_tok:>10}  {delta:>8}")
+              f"{prompt_tok:>10}")
 
     print("\nTTFT is to the first content token, so a reasoning block counts "
-          "against it.\n'preempt' is the change in the engine's preemption "
-          "counter during the round: anything\nabove 0 means the KV pool ran "
-          "short and context was recomputed. docs/llm.md.")
+          "against it.")
 
 
 if __name__ == "__main__":

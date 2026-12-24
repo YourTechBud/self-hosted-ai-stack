@@ -4,6 +4,8 @@ __pycache__/
 samples/*.wav
 samples/*.mp3
 out/
+# Throwaway experiments.
+/scratch/
 # Default output of `make speak` / scripts/speak.py.
 /out.wav
 # uv.lock is deliberately NOT ignored — commit it so benchmark runs are

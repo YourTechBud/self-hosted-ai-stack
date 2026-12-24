@@ -1,5 +1,5 @@
-# Default layout: stt + tts on GPU 0, the LLM alone on GPU 1, a router and an
-# nginx gateway on one port. docker-compose.batch.yml is the alternative.
+# stt + tts on GPU 0, the LLM alone on GPU 1, a router and an nginx gateway on
+# one port.
 
 x-healthcheck: &healthcheck
   test: ["CMD", "python3", "-c", "import urllib.request,sys; sys.exit(urllib.request.urlopen('http://localhost:8000/health', timeout=5).status != 200)"]
@@ -88,31 +88,20 @@ services:
       start_period: 900s
 
   llm:
-    image: ghcr.io/syv-ai/hyperqwen:latest
+    image: glimmer-turbo:local
+    build:
+      context: ./llm
+      args:
+        - BUILD_CPUS=${LLM_BUILD_CPUS}
     container_name: voxtral-llm
-    ipc: host
     restart: unless-stopped
     stop_grace_period: 30s
     volumes:
-      - ${LLM_MODELS_DIR}:/app/models
-      # JIT kernel caches; safe to delete, slow to rebuild.
-      - llm-cache:/cache
+      - ${LLM_MODELS_DIR}:/models
     environment:
-      - HOME=/cache
-      - VLLM_API_KEY=${VLLM_API_KEY}
+      - LLAMA_API_KEY=${VLLM_API_KEY}
       - HF_TOKEN=${HF_TOKEN:-}
-      - PORT=8000
-      - SPEC=${LLM_SPEC}
-      - CTX=${LLM_CTX}
-      - PREFIX_CACHE=1
-      - GPU_UTIL=0.95
-      # int8 activations off: faster prefill, but trades quality.
-      - INT8_ACT=
       - MAX_LEN=${LLM_MAX_MODEL_LEN}
-      - MAX_SEQS=${LLM_MAX_NUM_SEQS}
-      # Appended after the launcher's args, so these win. docs/llm.md
-      # JSON with no spaces: the launcher word-splits this.
-      - EXTRA_ARGS=--served-model-name qwen qwen3.8-27b --default-chat-template-kwargs {"enable_thinking":false} --structured-outputs-config {"backend":"xgrammar","disable_any_whitespace":true} ${LLM_EXTRA_ARGS}
     deploy:
       resources:
         reservations:
@@ -176,6 +165,3 @@ configs:
           default_sampling_params:
             extra_args:
               cfg_alpha: ${TTS_CFG_ALPHA}
-
-volumes:
-  llm-cache:

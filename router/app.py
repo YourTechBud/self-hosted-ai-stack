@@ -165,7 +165,7 @@ async def healthz():
 
 @app.get("/version")
 async def version(request: Request):
-    """Per engine: they run different vLLM builds."""
+    """Per engine: they run different builds, and the LLM reports none."""
     replies = await _fan_out(request, "/version")
 
     engines = {}
@@ -417,8 +417,8 @@ async def _relay_stream(client: httpx.AsyncClient, url: str, body: bytes,
             async for chunk in upstream.aiter_raw():
                 yield chunk
         finally:
-            # Also runs on client disconnect: closing upstream makes vLLM abort
-            # the generation and free its slot. `make check-cancel` verifies it.
+            # Also runs on client disconnect: closing upstream makes the
+            # engine abort the generation and free its slot. `make check-cancel` verifies it.
             await upstream.aclose()
 
     return StreamingResponse(relay(), status_code=upstream.status_code,

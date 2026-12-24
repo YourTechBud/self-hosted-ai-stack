@@ -27,15 +27,17 @@ discovered from each engine's `/v1/models`.
 - **`/v1/models`** lists live engines; 503 if none answer.
 - **Dispatch**: a missing `model` is a 400, an unknown one a 404, a name two
   engines claim a 503. Streams are relayed as raw bytes.
+- **The LLM is llama.cpp, the speech engines vLLM.** `/tokenize` takes
+  `content` on the LLM, its metrics are `llamacpp:*`, and it has no
+  `/version` or `/load` (null in the merged reply).
 - **Client disconnect cancels the generation**, freeing the engine's slot.
   `make check-cancel` verifies it.
 - **Timeouts**: 10 s for metadata, 900 s for inference, matching nginx.
 
 ## nginx
 
-- stt and tts are resolved per request, so nginx starts before they exist
-  (and with them off in the batch layout). Cost: `$request_uri` is appended by
-  hand.
+- stt and tts are resolved per request, so nginx starts before they exist.
+  Cost: `$request_uri` is appended by hand.
 - Buffering is off both ways, or streamed TTS arrives as one lump.
 - The WebSocket route turns `?api_key=` into `Authorization: Bearer`, since a
   browser cannot set headers on a handshake.

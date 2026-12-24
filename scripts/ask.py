@@ -3,14 +3,14 @@
 
     uv run scripts/ask.py "In one sentence, what is a GPU?"
     uv run scripts/ask.py "Write a haiku about latency" --stream
-    uv run scripts/ask.py "2+2?" --reasoning medium     # thinking on
+    uv run scripts/ask.py "2+2?" --reasoning medium     # think more
     uv run scripts/ask.py -f prompt.txt --stream        # read from a file, or -
 
 Exists mostly to check the three things that are easy to get wrong and hard to
 see from the outside:
 
   * that the gateway dispatches this to the LLM and not to a speech model,
-  * whether reasoning ran at all, and how many tokens it cost,
+  * how much reasoning ran,
   * time to first token, which is what a voice pipeline feels -- total tok/s
     matters much less when TTS starts speaking on the first sentence.
 """
@@ -32,23 +32,8 @@ def _headers(api_key):
 
 
 def _reasoning_payload(mode):
-    """Turn --reasoning into the request fields that control thinking.
-
-    Two different switches, which is worth keeping straight: `reasoning_effort`
-    sets HOW MUCH thinking, and `enable_thinking` (a chat-template kwarg)
-    decides WHETHER there is any. Sending an effort level is enough on its own
-    to turn reasoning on, because vLLM derives enable_thinking from it.
-
-    The server defaults to reasoning OFF, so "default" sends neither and shows
-    what a client that says nothing actually gets.
-    """
-    if mode == "default":
-        return {}
-    if mode == "off":
-        return {"chat_template_kwargs": {"enable_thinking": False}}
-    if mode == "on":
-        return {"chat_template_kwargs": {"enable_thinking": True}}
-    return {"reasoning_effort": mode}
+    """"default" sends nothing, so the model's own default (xhigh) applies."""
+    return {} if mode == "default" else {"reasoning_effort": mode}
 
 
 def ask(url, model, prompt, api_key, timeout, reasoning, max_tokens):
@@ -65,15 +50,12 @@ def ask(url, model, prompt, api_key, timeout, reasoning, max_tokens):
     resp.raise_for_status()
     body_out = resp.json()
     message = body_out["choices"][0]["message"]
-    # NOTE: on this checkpoint `reasoning_content` comes back EMPTY even when the
-    # model did think -- the parser strips the block from `content` (verified: no
-    # <think> ever leaks) but does not surface it. So the only reliable signal
-    # that reasoning happened is usage.completion_tokens_details.reasoning_tokens.
-    return (message.get("content") or "", body_out.get("usage", {}), elapsed)
+    return (message.get("content") or "", message.get("reasoning_content") or "",
+            body_out.get("usage", {}), elapsed)
 
 
 def ask_stream(url, model, prompt, api_key, timeout, reasoning, max_tokens):
-    """Streaming. Returns (text, ttft, total, usage).
+    """Streaming. Returns (text, reasoning_text, ttft, total, usage).
 
     ttft is time to the first CONTENT token, not the first byte: a reasoning
     block arrives first and timing to that would flatter the number.
@@ -91,6 +73,7 @@ def ask_stream(url, model, prompt, api_key, timeout, reasoning, max_tokens):
     start = time.perf_counter()
     ttft = None
     chunks = []
+    thoughts = []
     usage = {}
 
     with requests.post(f"{url}/v1/chat/completions", json=body,
@@ -110,6 +93,8 @@ def ask_stream(url, model, prompt, api_key, timeout, reasoning, max_tokens):
             if not chunk.get("choices"):
                 continue
             delta = chunk["choices"][0].get("delta", {})
+            if thought := delta.get("reasoning_content"):
+                thoughts.append(thought)
             if piece := delta.get("content"):
                 if ttft is None:
                     ttft = time.perf_counter() - start
@@ -118,13 +103,13 @@ def ask_stream(url, model, prompt, api_key, timeout, reasoning, max_tokens):
 
     if chunks:
         print()
-    return "".join(chunks), ttft, time.perf_counter() - start, usage
+    return ("".join(chunks), "".join(thoughts), ttft,
+            time.perf_counter() - start, usage)
 
 
-def _report(usage, total, ttft=None, streamed=False):
+def _report(usage, total, reasoning, ttft=None, streamed=False):
     """One line of honest numbers, from the engine's own usage block."""
     out = usage.get("completion_tokens", 0)
-    think = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens", 0)
     rate = out / total if total else 0
     parts = []
     if streamed:
@@ -132,11 +117,10 @@ def _report(usage, total, ttft=None, streamed=False):
     parts += [f"total {total:.2f}s", f"{out} completion tok", f"{rate:.1f} tok/s",
               f"prompt {usage.get('prompt_tokens', 0)} tok"]
     print("[" + "  ".join(parts) + "]", file=sys.stderr)
-    # Worth surfacing separately: these tokens are generated and paid for in
-    # latency, but their text is not returned anywhere.
-    if think:
-        print(f"[reasoning: {think} tokens spent before the answer -- "
-              f"text not exposed by this checkpoint]", file=sys.stderr)
+    # Worth surfacing separately: it is paid for in latency before the answer.
+    if reasoning:
+        print(f"[reasoning: {len(reasoning.split())} words before the answer]",
+              file=sys.stderr)
 
 
 def main():
@@ -144,13 +128,11 @@ def main():
     ap.add_argument("prompt", nargs="?", help="the prompt; omit with -f")
     ap.add_argument("-f", "--file", help="read the prompt from a file, or - for stdin")
     ap.add_argument("--url", default="http://localhost:8000")
-    ap.add_argument("--model", default="qwen")
+    ap.add_argument("--model", default="muse-glimmer")
     ap.add_argument("--stream", action="store_true", help="stream, and report TTFT")
-    # 'default' sends nothing, which is the case worth testing: it shows what
-    # the server's own default does to a client that never thought about it.
-    # The server defaults to off, so low/medium/xhigh are what turn it ON.
-    ap.add_argument("--reasoning", default="default",
-                    choices=["default", "off", "on", "low", "medium", "xhigh"])
+    # 'default' sends nothing: what a client that never sets an effort gets.
+    ap.add_argument("--reasoning", default="low",
+                    choices=["default", "low", "medium", "high", "xhigh"])
     ap.add_argument("--max-tokens", type=int, default=None)
     ap.add_argument("--timeout", type=float, default=900)
     ap.add_argument("--api-key", default=api_key_default())
@@ -164,16 +146,16 @@ def main():
         ap.error("give a prompt, or -f FILE (or -f - for stdin)")
 
     if args.stream:
-        text, ttft, total, usage = ask_stream(
+        text, reasoning, ttft, total, usage = ask_stream(
             args.url, args.model, prompt, args.api_key, args.timeout,
             args.reasoning, args.max_tokens)
-        _report(usage, total, ttft, streamed=True)
+        _report(usage, total, reasoning, ttft, streamed=True)
     else:
-        text, usage, total = ask(
+        text, reasoning, usage, total = ask(
             args.url, args.model, prompt, args.api_key, args.timeout,
             args.reasoning, args.max_tokens)
         print(text)
-        _report(usage, total)
+        _report(usage, total, reasoning)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 # The memory budget
 
-In the default layout both GPUs are full: GPU 0 holds stt + tts, GPU 1 the LLM.
-Plan against steady state after first traffic, not fresh boot.
+GPU 0 holds stt + tts and is full; GPU 1 holds the LLM alone. Plan against
+steady state after first traffic, not fresh boot.
 
 ## GPU 0
 
@@ -17,11 +17,10 @@ Plan against steady state after first traffic, not fresh boot.
 
 ## GPU 1
 
-The launcher assumes an empty card. Its KV pool is pinned by bytes, so
-`LLM_MAX_MODEL_LEN` changes no memory. Upstream warns that raising the pool
-boots fine and then OOMs on the first real batch.
+The LLM allocates its whole context at startup, so `LLM_MAX_MODEL_LEN` is what
+sizes it.
 
-## If it OOMs
+## If GPU 0 OOMs
 
 1. `TTS_MAX_MODEL_LEN` down
 2. `TTS_MAX_NUM_SEQS` down

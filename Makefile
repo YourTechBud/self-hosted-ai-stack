@@ -1,6 +1,6 @@
-.PHONY: up up-batch down restart logs logs-stt logs-tts logs-llm status health sample \
+.PHONY: up down restart logs logs-stt logs-tts logs-llm status health sample \
         bench bench-stt bench-tts bench-llm speak voices ask prepare-llm \
-        check-cancel bench-upstream playground
+        check-cancel playground
 
 PY := uv run
 
@@ -8,29 +8,22 @@ PY := uv run
 -include .env
 export
 
-BATCH := -f docker-compose.yml -f docker-compose.batch.yml
-
-up: sample          ## Default layout: audio on GPU 0, LLM (fast) on GPU 1
-	docker compose $(BATCH) rm -sf llm-gpu0 llm-lb
+up: sample          ## Start everything: audio on GPU 0, LLM on GPU 1
 	docker compose up -d
 	@docker compose ps
 
-up-batch:           ## Batch layout: LLM on both GPUs, audio off
-	docker compose rm -sf stt tts
-	docker compose $(BATCH) up -d
-	@docker compose $(BATCH) ps
+prepare-llm:        ## Build the LLM engine and download the model (first run)
+	docker compose build llm
+	docker compose run --rm --no-deps llm prepare
 
-prepare-llm:        ## Download + requantize the LLM checkpoint (first run)
-	docker compose run --rm llm prepare
-
-down:               ## Stop everything, either layout
+down:               ## Stop everything
 	docker compose down --remove-orphans
 
 restart:            ## Restart every model server
 	docker compose restart stt tts llm
 
 logs:               ## Follow all logs
-	docker compose $(BATCH) logs -f
+	docker compose logs -f
 
 logs-stt:           ## Follow speech-to-text logs
 	docker compose logs -f stt
@@ -38,11 +31,11 @@ logs-stt:           ## Follow speech-to-text logs
 logs-tts:           ## Follow text-to-speech logs
 	docker compose logs -f tts
 
-logs-llm:           ## Follow language-model logs (both engines in batch layout)
-	docker compose $(BATCH) logs -f llm llm-gpu0
+logs-llm:           ## Follow language-model logs
+	docker compose logs -f llm
 
 status:             ## Container state and GPU usage
-	@docker compose $(BATCH) ps
+	@docker compose ps
 	@nvidia-smi --query-gpu=index,memory.used,memory.total,utilization.gpu --format=csv
 
 health:             ## Check the gateway is serving every model
@@ -62,13 +55,8 @@ bench-tts:          ## Text to speech: sweep concurrency, then first-audio laten
 	$(PY) scripts/bench_tts.py --concurrency 1 2 3 5
 	$(PY) scripts/bench_tts.py --concurrency 1 5 --stream --requests 5
 
-bench-llm:          ## Language model: TTFT and decode rate, alone and concurrent
-	$(PY) scripts/bench_llm.py --concurrency 1 2 3
-
-# Run twice, keep the second (the first pays for JIT).
-bench-upstream:     ## Language model: upstream's benchmark harness
-	docker compose exec -T llm bash -c 'export PATH=/app/venv/bin:$$PATH PORT=8000; \
-		cd /app && bash bench/run_benchmarks.sh single' | grep -E '^ROW|^#'
+bench-llm:          ## Language model: TTFT and decode rate, alone and queued
+	$(PY) scripts/bench_llm.py --concurrency 1 2
 
 speak:              ## Synthesis smoke test -> out.wav
 	$(PY) scripts/speak.py "The text to speech server is up and running." --stream
