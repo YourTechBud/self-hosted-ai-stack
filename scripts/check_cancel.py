@@ -2,7 +2,6 @@
 """Verify that abandoning a request actually frees the engine's slot.
 
     uv run scripts/check_cancel.py
-    uv run scripts/check_cancel.py --model voxtral     # works on any engine
 
 This is the one behaviour in the dispatch path that cannot be checked by
 reading the code, and whose failure mode is invisible: if a client disconnect
@@ -84,17 +83,6 @@ def abandon(url, model, api_key, chunks_before_drop, max_tokens, probe):
 
     resp = requests.post(f"{url}/v1/chat/completions", json=body,
                          headers=_headers(api_key), timeout=120, stream=True)
-    if resp.status_code == 400:
-        # Not every engine has a jinja chat template to pass kwargs to -- the
-        # Voxtral models use Mistral's tokenizer and reject them outright. The
-        # kwarg is a convenience here, not the thing under test, so drop it.
-        resp.close()
-        body.pop("chat_template_kwargs")
-        print("note     : engine rejected chat_template_kwargs; retrying "
-              "without it", file=sys.stderr)
-        resp = requests.post(f"{url}/v1/chat/completions", json=body,
-                             headers=_headers(api_key), timeout=120, stream=True)
-
     seen = 0
     during = None
     resp.raise_for_status()
@@ -124,7 +112,7 @@ def main():
     ap.add_argument("--url", default="http://localhost:8000")
     ap.add_argument("--model", default="muse-glimmer")
     ap.add_argument("--upstream", default=None,
-                    help="metrics label of the engine (default: infer from model)")
+                    help="metrics label of the engine (default: llm)")
     ap.add_argument("--chunks", type=int, default=5,
                     help="content chunks to read before dropping")
     ap.add_argument("--max-tokens", type=int, default=2000,
@@ -134,8 +122,7 @@ def main():
     ap.add_argument("--api-key", default=api_key_default())
     args = ap.parse_args()
 
-    upstream = args.upstream or ("llm" if args.model not in ("voxtral", "voxtral-tts")
-                                else "stt" if args.model == "voxtral" else "tts")
+    upstream = args.upstream or "llm"
 
     baseline = running(args.url, args.api_key, upstream)
     if baseline is None:

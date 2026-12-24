@@ -5,7 +5,7 @@ as a single OpenAI-compatible API on port 8000. The `model` field picks the engi
 
 | | Endpoint | Model name | Licence |
 |---|---|---|---|
-| Speech to text | `/v1/audio/transcriptions` | `voxtral` | Apache 2.0 |
+| Speech to text | `/v1/audio/transcriptions` | `cohere` | Apache 2.0 |
 | Text to speech | `/v1/audio/speech` | `voxtral-tts` | CC BY-NC 4.0 |
 | Text generation | `/v1/chat/completions` | `muse-glimmer` | Apache 2.0 |
 
@@ -33,7 +33,7 @@ Port 8000 opens once every engine is healthy.
 
 ```bash
 curl -s http://localhost:8000/v1/audio/transcriptions \
-  -F file=@audio.wav -F model=voxtral -F temperature=0.0 | jq -r .text
+  -F file=@audio.wav -F model=cohere | jq -r .text
 
 curl -s http://localhost:8000/v1/audio/speech \
   -H 'Content-Type: application/json' \

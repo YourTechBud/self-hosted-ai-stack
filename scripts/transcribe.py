@@ -16,12 +16,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("audio")
     ap.add_argument("--url", default="http://localhost:8000/v1")
-    ap.add_argument("--model", default="voxtral")
+    ap.add_argument("--model", default="cohere")
     ap.add_argument("--language", default=None, help="e.g. en, fr, de (optional)")
-    # verbose_json is rejected by vLLM for Voxtral ("Currently do not support
-    # verbose_json for voxtral"), so it is not offered here.
+    ap.add_argument("--clean", action="store_true",
+                    help="drop fillers and repetitions")
+    ap.add_argument("--words", action="store_true",
+                    help="word timestamps (implies verbose_json)")
     ap.add_argument("--response-format", default="json",
-                    choices=["json", "text"])
+                    choices=["json", "text", "verbose_json"])
     # Server-side VLLM_API_KEY, when set, is required on every request.
     ap.add_argument("--api-key", default=api_key_default())
     args = ap.parse_args()
@@ -30,14 +32,16 @@ def main():
     kwargs = {}
     if args.language:
         kwargs["language"] = args.language
+    if args.clean:
+        kwargs["extra_body"] = {"transcript_mode": "clean"}
+    if args.words:
+        args.response_format = "verbose_json"
+        kwargs["timestamp_granularities"] = ["word"]
 
     with open(args.audio, "rb") as fh:
         result = client.audio.transcriptions.create(
             model=args.model,
             file=fh,
-            # 0.0 is Mistral's recommendation for transcription; higher
-            # temperatures are for the audio-understanding/chat mode.
-            temperature=0.0,
             response_format=args.response_format,
             **kwargs,
         )

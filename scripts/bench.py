@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Latency/concurrency benchmark for the Voxtral OpenAI-compatible endpoint.
+"""Latency/concurrency benchmark for the speech-to-text endpoint.
 
 Reports real-time factor (RTF = audio seconds transcribed per wall-clock second).
 Higher is better; RTF of 20 means a 60s clip comes back in ~3s.
@@ -66,7 +66,7 @@ def run_round(url, model, path, concurrency, n, timeout, api_key=""):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", default="http://localhost:8000")
-    ap.add_argument("--model", default="voxtral")
+    ap.add_argument("--model", default="cohere")
     ap.add_argument("--file", default="samples/short.wav")
     ap.add_argument("--concurrency", type=int, nargs="+", default=[1, 2, 3],
                     help="concurrency levels to sweep")

@@ -1,14 +1,14 @@
 # The memory budget
 
-GPU 0 holds stt + tts and is full; GPU 1 holds the LLM alone. Plan against
+GPU 0 holds stt + tts; GPU 1 holds the LLM alone. Plan against
 steady state after first traffic, not fresh boot.
 
 ## GPU 0
 
-- **stt** is sized by `STT_KV_CACHE_MEMORY_BYTES`. `STT_GPU_UTIL` sizes
-  nothing: it is vLLM's startup check (free VRAM must exceed `total ×
-  fraction`). It must sit above stt's footprint and below what is free once tts
-  is up, or restarting stt alone fails.
+- **stt** is its weights plus `STT_KV_CACHE_MEMORY_BYTES`. Its
+  `--gpu-memory-utilization` sizes nothing: it is vLLM's startup check (free
+  VRAM must exceed `total × fraction`). It must sit above stt's footprint and
+  below what is free once tts is up, or restarting stt alone fails.
 - **tts** stages are sized by `TTS_STAGE0_GMU` / `TTS_STAGE1_GMU`, fractions of
   the whole card. Too low and stage 0 crash-loops on `No available memory for
   the cache blocks`.
@@ -33,4 +33,4 @@ sizes it.
 | Usage per card | `make status` |
 | Per process | `nvidia-smi --query-compute-apps=pid,used_memory --format=csv` |
 | tts stage 0 profiling | `VLLM_LOGGING_LEVEL=DEBUG` on tts, grep `Profiling fallback` |
-| Room to restart stt | `make status` with tts up; compare free memory with `total × STT_GPU_UTIL` |
+| Room to restart stt | `make status` with tts up; compare free memory with `total ×` stt's `--gpu-memory-utilization` |
