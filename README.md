@@ -28,8 +28,8 @@ Port 8000 opens once every engine is healthy.
 | From | Base URL |
 |---|---|
 | This machine | `http://localhost:8000/v1` |
-| Same LAN | `http://192.168.0.73:8000/v1` |
-| Tailscale | `http://100.105.208.87:8000/v1` |
+| Same LAN | `http://<lan-ip>:8000/v1` |
+| Tailscale | `http://<tailscale-ip>:8000/v1` |
 
 ```bash
 curl -s http://localhost:8000/v1/audio/transcriptions \
