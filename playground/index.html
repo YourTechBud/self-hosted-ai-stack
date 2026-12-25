@@ -504,7 +504,7 @@
           <div class="field" id="fSpeed">
             <label for="speed">Speed <span class="val" id="speedVal">1.00×</span></label>
             <input type="range" id="speed" min="0.25" max="4" step="0.05" value="1">
-            <span class="hint" id="speedHint">0.25× – 4×. Applied when the audio is encoded, so it is not available while streaming.</span>
+            <span class="hint">0.25× – 4×. Pitch is preserved.</span>
           </div>
           <div class="field" id="fTransport">
             <label>Transport</label>
@@ -783,7 +783,7 @@ const el = {
   text: $('text'), charCount: $('charCount'), estimate: $('estimate'), lineCount: $('lineCount'), batchHint: $('batchHint'),
   langBadge: $('langBadge'), sampleMenu: $('sampleMenu'), sampleBtn: $('sampleBtn'), sampleList: $('sampleList'), clearBtn: $('clearBtn'),
   tabs: $('tabs'), modeDesc: $('modeDesc'),
-  format: $('format'), formatHint: $('formatHint'), speed: $('speed'), speedVal: $('speedVal'), speedHint: $('speedHint'),
+  format: $('format'), formatHint: $('formatHint'), speed: $('speed'), speedVal: $('speedVal'),
   transport: $('transport'), wsDelivery: $('wsDelivery'), simulate: $('simulate'), batchSplit: $('batchSplit'), batchSplitHint: $('batchSplitHint'),
   livePlay: $('livePlay'), trim: $('trim'), trimVal: $('trimVal'),
   fFormat: $('fFormat'), fSpeed: $('fSpeed'), fTransport: $('fTransport'), fWsDelivery: $('fWsDelivery'), fSimulate: $('fSimulate'), fBatchSplit: $('fBatchSplit'), fLive: $('fLive'), fTrim: $('fTrim'),
@@ -1248,6 +1248,7 @@ function buildSpeechBody(text, voice = state.voice) {
     b.response_format = streamFormat();
     b.stream = true;
     if (state.transport === 'audio') b.stream_format = 'audio';
+    if (state.speed !== 1) b.speed = state.speed;
   }
   return Object.assign(b, advancedParams());
 }
@@ -1266,7 +1267,8 @@ function buildBatchBody(text) {
 function buildWsConfig() {
   const progressive = state.wsDelivery === 'progressive';
   const c = { type: 'session.config', model: state.model, voice: state.voice, response_format: progressive ? 'pcm' : state.format };
-  if (progressive) c.stream_audio = true; else if (state.speed !== 1) c.speed = state.speed;
+  if (progressive) c.stream_audio = true;
+  if (state.speed !== 1) c.speed = state.speed;
   const adv = advancedParams(); delete adv.seed; delete adv.extra_params;
   return Object.assign(c, adv);
 }
@@ -1332,7 +1334,7 @@ async function speak() {
 function newResult(extra) {
   return addResult(Object.assign({
     voice: state.voice, text: '', format: state.format, modeLabel: '', request: null, pending: true,
-    trimMs: state.trimMs, speed: state.mode === 'generate' || (state.mode === 'ws' && state.wsDelivery === 'whole') || state.mode === 'batch' ? state.speed : 1,
+    trimMs: state.trimMs, speed: state.speed,
     createdAt: Date.now(),
   }, extra));
 }
@@ -1600,7 +1602,7 @@ applyTheme(LS.get('theme', window.matchMedia('(prefers-color-scheme: light)').ma
 /* ------------------------------------------------------------------ UI sync */
 const MODE_DESC = {
   generate: 'One <code>POST /v1/audio/speech</code>, the whole file comes back. Every format and speed. Token usage arrives in response headers.',
-  stream: 'Same endpoint with <code>stream: true</code>. Raw 24 kHz PCM arrives in a 400 ms chunk then 2 s chunks and plays as it lands. Speed fixed at 1×. (The engine\'s WAV streaming path errors on this model, so PCM it is.)',
+  stream: 'Same endpoint with <code>stream: true</code>. Raw 24 kHz PCM arrives in a 400 ms chunk then 2 s chunks and plays as it lands. (The engine\'s WAV streaming path errors on this model, so PCM it is.)',
   ws: '<code>/v1/audio/speech/stream</code>. Text is pushed in pieces, <code>input.done</code> flushes one utterance, the socket stays open. Built for piping from an LLM.',
   batch: '<code>POST /v1/audio/speech/batch</code>. Many items in one request, run concurrently by the engine, returned as base64 with per-item usage.',
 };
@@ -1623,12 +1625,6 @@ function syncUI() {
   // format choices per mode
   const streaming = m === 'stream';
   el.formatHint.textContent = m === 'batch' ? 'Applies to every item.' : state.format === 'pcm' ? 'Headerless s16le at 24 kHz. Wrapped into WAV for playback and download.' : '';
-
-  // speed availability
-  const speedOff = streaming || (m === 'ws' && !wsWhole);
-  el.speed.disabled = speedOff;
-  el.speedHint.textContent = speedOff ? 'Speed is applied at encode time, so the server rejects it on streamed audio.' : '0.25× – 4×. Applied when the audio is encoded.';
-  if (speedOff) { el.speed.value = 1; state.speed = 1; el.speedVal.textContent = '1.00×'; }
 
   // trim: raw formats only
   const fmtNow = streaming ? 'pcm' : (m === 'ws' && !wsWhole) ? 'pcm' : state.format;

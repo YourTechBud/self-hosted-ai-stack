@@ -7,7 +7,7 @@ healthcheck passes.
 
 | Path | Goes to |
 |---|---|
-| `/v1/audio/speech`, `/v1/audio/speech/batch`, `/v1/audio/speech/stream` (WebSocket) | router → tts, loudness-levelled |
+| `/v1/audio/speech`, `/v1/audio/speech/batch`, `/v1/audio/speech/stream` (WebSocket) | router → tts, speed and loudness applied |
 | `/v1/audio/voices`, `/v1/audio/generate` | tts |
 | `/v1/chat/completions`, `/tokenize`, `/detokenize` | router → the engine the `model` field names |
 | `/v1/models`, `/health`, `/metrics`, `/version`, `/load` | router, merged across engines |
@@ -36,8 +36,8 @@ discovered from each engine's `/v1/models`.
 
 ## nginx
 
-- stt and tts are resolved per request, so nginx starts before they exist.
-  Cost: `$request_uri` is appended by hand.
+- Every upstream is re-resolved, so containers can be recreated freely. For stt
+  and tts the cost is appending `$request_uri` by hand.
 - Buffering is off both ways, or streamed TTS arrives as one lump.
 - The WebSocket route turns `?api_key=` into `Authorization: Bearer`, since a
   browser cannot set headers on a handshake.

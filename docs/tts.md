@@ -29,13 +29,11 @@ from an LLM; each `input.done` is synthesised as a separate request.
 **Playground:** [localhost:8000/playground/](http://localhost:8000/playground/).
 With `VLLM_API_KEY` set, paste it into the gear icon.
 
-## Sampling
+## Speed
 
-`TTS_CFG_ALPHA` (guidance toward the chosen voice) is set through a deploy-YAML
-overlay (`configs:` in `docker-compose.yml`), because `--stage-overrides` drops
-`default_sampling_params`. HTTP requests can override it with
-`"extra_params": {"cfg_alpha": x}`. To see which sampling parameters take
-effect, read `vllm_omni/model_executor/models/voxtral_tts/` in the container.
+The model has no pace control and the engine refuses `speed` on streams, so
+`router/stretch.py` time-stretches the audio, on every route. For a model that
+does it natively, set `TTS_ROUTER_SPEED=false`.
 
 ## Loudness
 
@@ -63,4 +61,4 @@ codec) that plain vLLM cannot load. vLLM-Omni needs `--omni`, an explicit
 | Question | How |
 |---|---|
 | Latency, throughput, time to first audio | `make bench-tts` |
-| Stage config the engine resolved | `docker compose exec tts cat /etc/voxtral/tts-deploy.yaml` and the bundled YAML it names |
+| Stage config the engine resolved | `vllm_omni/deploy/voxtral_tts.yaml` in the container, plus `--stage-overrides` in `docker-compose.yml` |

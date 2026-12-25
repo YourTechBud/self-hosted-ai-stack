@@ -58,7 +58,6 @@ services:
       - --served-model-name=voxtral-tts
       - --omni
       - --stage-overrides={"0":{"gpu_memory_utilization":${TTS_STAGE0_GMU},"max_model_len":${TTS_MAX_MODEL_LEN},"max_num_seqs":${TTS_MAX_NUM_SEQS}},"1":{"gpu_memory_utilization":${TTS_STAGE1_GMU},"max_num_seqs":${TTS_MAX_NUM_SEQS}}}
-      - --deploy-config=/etc/voxtral/tts-deploy.yaml
       - --host=0.0.0.0
       - --port=8000
     deploy:
@@ -68,9 +67,6 @@ services:
             - driver: nvidia
               device_ids: ["0"]
               capabilities: [gpu]
-    configs:
-      - source: tts-deploy
-        target: /etc/voxtral/tts-deploy.yaml
     # Starting beside stt races for VRAM. docs/vram.md
     depends_on:
       stt:
@@ -120,6 +116,7 @@ services:
       # Adding an engine means adding it here only.
       - ROUTER_UPSTREAMS=stt=http://stt:8000,tts=http://tts:8000,llm=http://llm:8000
       - TTS_LEVEL_TARGET_DB=${TTS_LEVEL_TARGET_DB}
+      - TTS_ROUTER_SPEED=${TTS_ROUTER_SPEED}
     healthcheck:
       # /healthz, not /health: a dead engine must not restart the router.
       test: ["CMD", "python3", "-c", "import urllib.request,sys; sys.exit(urllib.request.urlopen('http://localhost:8000/healthz', timeout=5).status != 200)"]
@@ -147,14 +144,3 @@ services:
         condition: service_healthy
       router:
         condition: service_healthy
-
-configs:
-  # Overlay on vLLM-Omni's bundled Voxtral deploy YAML. docs/tts.md
-  tts-deploy:
-    content: |
-      base_config: /usr/local/lib/python3.12/dist-packages/vllm_omni/deploy/voxtral_tts.yaml
-      stages:
-        - stage_id: 0
-          default_sampling_params:
-            extra_args:
-              cfg_alpha: ${TTS_CFG_ALPHA}

@@ -69,7 +69,7 @@ The scripts in `scripts/` run through [uv](https://docs.astral.sh/uv/) and read
 | | |
 |---|---|
 | [stt.md](docs/stt.md) | speech to text |
-| [tts.md](docs/tts.md) | text to speech: streaming, sampling, loudness |
+| [tts.md](docs/tts.md) | text to speech: streaming, speed, loudness |
 | [llm.md](docs/llm.md) | language model: engine, reasoning |
 | [gateway.md](docs/gateway.md) | nginx + router: routing, merging, dispatch |
 | [vram.md](docs/vram.md) | memory budget, what to turn if it OOMs |

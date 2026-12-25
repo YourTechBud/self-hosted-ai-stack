@@ -1,4 +1,7 @@
-"""Loudness levelling for everything tts produces, on the way out.
+"""Speed and loudness for everything tts produces, on the way out.
+
+The engine refuses `speed` on a stream, so with TTS_ROUTER_SPEED on it is taken
+off the request here and applied by stretch.py instead, on every route.
 
 The engine's output is quiet and drifts within and between requests. Speech
 must keep streaming, so instead of two-pass normalisation each stream gets a
@@ -22,6 +25,8 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from websockets.asyncio.client import connect as ws_connect
 from websockets.exceptions import ConnectionClosed
 
+from stretch import Stretcher
+
 SAMPLE_RATE = 24000  # Voxtral is always mono 24 kHz.
 
 # Speech RMS to hold, in dBFS.
@@ -34,6 +39,9 @@ INITIAL_DB = -36.0
 # The rider never cuts, and never boosts beyond this: a request that really is
 # near-silent should stay near-silent, not have its noise floor pulled up.
 MAX_GAIN_DB = 24.0
+
+# Off: `speed` is left for the engine, for a model that paces itself.
+ROUTER_SPEED = os.environ.get("TTS_ROUTER_SPEED", "true").lower() == "true"
 
 # How fast the rider follows the speech level. Slow on purpose: fast enough to
 # even out a sag or a flush-to-flush jump over a few seconds, too slow to
@@ -124,6 +132,34 @@ class Leveller:
         return out
 
 
+class Shaper:
+    """Speed, then level, for one utterance. flush() once its audio has ended."""
+
+    def __init__(self, speed: float = 1.0, leveller: Leveller | None = None):
+        self.stretcher = Stretcher(speed) if speed != 1.0 else None
+        self.leveller = leveller or Leveller()
+
+    def process(self, pcm: bytes) -> bytes:
+        if self.stretcher:
+            pcm = self.stretcher.process(pcm)
+        return self.leveller.process(pcm)
+
+    def flush(self) -> bytes:
+        return self.leveller.process(self.stretcher.flush()) if self.stretcher else b""
+
+
+def _take_speed(body: dict) -> float:
+    """Remove `speed` from a request and return it. One the engine should reject
+    is left for it to reject; so is one alongside word timestamps, which would
+    no longer match the audio."""
+    speed = body.get("speed")
+    if (not ROUTER_SPEED or isinstance(speed, bool) or not isinstance(speed, (int, float))
+            or not 0.25 <= speed <= 4.0 or body.get("word_timestamps")):
+        return 1.0
+    del body["speed"]
+    return float(speed)
+
+
 # --------------------------------------------------------------------------
 # Whole files: non-streaming responses, batch items, WebSocket flushes that
 # arrive as one encoded file each.
@@ -160,12 +196,13 @@ def _encode(pcm: bytes, rate: int, fmt: str) -> bytes:
 
 
 def level_file(data: bytes, fmt: str, out_fmt: str | None = None,
-               leveller: Leveller | None = None) -> bytes:
-    """Level a complete encoded file, optionally continuing a stream's state,
+               leveller: Leveller | None = None, speed: float = 1.0) -> bytes:
+    """Shape a complete encoded file, optionally continuing a stream's level,
     and optionally re-encoding it as another format."""
     out_fmt = out_fmt or fmt
     pcm, rate = _decode(data, fmt)
-    return _encode((leveller or Leveller()).process(pcm), rate, out_fmt)
+    shaper = Shaper(speed, leveller)
+    return _encode(shaper.process(pcm) + shaper.flush(), rate, out_fmt)
 
 
 def media_type(fmt: str) -> str:
@@ -215,16 +252,17 @@ async def speech(request: Request):
     if isinstance(body, JSONResponse):
         return body
     client: httpx.AsyncClient = request.app.state.client
+    speed = _take_speed(body)
     try:
         if body.get("stream") or body.get("stream_format") in ("sse", "audio"):
-            return await _speech_stream(client, request, body)
-        return await _speech_once(client, request, body)
+            return await _speech_stream(client, request, body, speed)
+        return await _speech_once(client, request, body, speed)
     except httpx.HTTPError as exc:
         return _error(f"tts did not answer: {exc}", 503, "service_unavailable")
 
 
-async def _speech_once(client, request, body) -> Response:
-    """Ask for lossless wav, level it, encode what the client asked for.
+async def _speech_once(client, request, body, speed) -> Response:
+    """Ask for lossless wav, shape it, encode what the client asked for.
 
     Asking for wav rather than levelling the client's mp3/opus avoids decoding
     and re-encoding a lossy file, which would stack two generations of loss.
@@ -238,11 +276,12 @@ async def _speech_once(client, request, body) -> Response:
     if reply.status_code >= 400:
         return Response(reply.content, status_code=reply.status_code,
                         media_type=reply.headers.get("content-type"), headers=_relayed(reply))
-    return Response(level_file(reply.content, "wav", fmt), media_type=media_type(fmt), headers=_relayed(reply))
+    return Response(level_file(reply.content, "wav", fmt, speed=speed),
+                    media_type=media_type(fmt), headers=_relayed(reply))
 
 
-async def _speech_stream(client, request, body) -> Response:
-    """Stream pcm or wav, levelled chunk by chunk.
+async def _speech_stream(client, request, body, speed) -> Response:
+    """Stream pcm or wav, shaped chunk by chunk.
 
     wav is always fetched as pcm and given its header here: the engine's own wav
     streaming asserts on this model (its first chunk carries no sample rate), and
@@ -264,15 +303,15 @@ async def _speech_stream(client, request, body) -> Response:
                         media_type=upstream.headers.get("content-type"), headers=_relayed(upstream))
 
     content_type = upstream.headers.get("content-type", "")
-    leveller = Leveller()
+    shaper = Shaper(speed)
 
     if content_type.startswith("text/event-stream"):
-        chunks = _level_sse(upstream.aiter_raw(), leveller, fmt)
+        chunks = _shape_sse(upstream.aiter_raw(), shaper, fmt)
     elif fmt == "wav":
-        chunks = _with_wav_header(_level_raw(upstream.aiter_raw(), leveller))
+        chunks = _with_wav_header(_shape_raw(upstream.aiter_raw(), shaper))
         content_type = "audio/wav"
     else:
-        chunks = _level_raw(upstream.aiter_raw(), leveller)
+        chunks = _shape_raw(upstream.aiter_raw(), shaper)
 
     async def relay():
         # As in app.py: closing the upstream when the client leaves is what
@@ -308,12 +347,13 @@ async def _with_wav_header(chunks):
         yield chunk
 
 
-async def _level_raw(chunks, leveller: Leveller):
+async def _shape_raw(chunks, shaper: Shaper):
     async for chunk in chunks:
-        yield leveller.process(chunk)
+        yield shaper.process(chunk)
+    yield shaper.flush()
 
 
-async def _level_sse(chunks, leveller: Leveller, fmt: str):
+async def _shape_sse(chunks, shaper: Shaper, fmt: str):
     """Rewrite the base64 audio inside speech.audio.delta events.
 
     For wav the engine was asked for pcm, so every delta is relabelled, and the
@@ -329,10 +369,12 @@ async def _level_sse(chunks, leveller: Leveller, fmt: str):
         buffer += chunk
         while b"\n\n" in buffer:
             event, buffer = buffer.split(b"\n\n", 1)
-            event, is_audio = _level_sse_event(event, leveller, fmt)
-            if is_audio and header:
+            event, kind = _shape_sse_event(event, shaper, fmt)
+            if kind == "speech.audio.delta" and header:
                 yield _sse_delta(header, fmt)
                 header = b""
+            if kind == "speech.audio.done" and (tail := shaper.flush()):
+                yield _sse_delta(tail, fmt)
             yield event + b"\n\n"
     if buffer:
         yield buffer
@@ -344,8 +386,8 @@ def _sse_delta(audio: bytes, fmt: str) -> bytes:
     return b"event: speech.audio.delta\ndata: " + json.dumps(payload, separators=(",", ":")).encode() + b"\n\n"
 
 
-def _level_sse_event(event: bytes, leveller: Leveller, fmt: str) -> tuple[bytes, bool]:
-    """(the event, levelled if it carries audio; whether it did)."""
+def _shape_sse_event(event: bytes, shaper: Shaper, fmt: str) -> tuple[bytes, str | None]:
+    """(the event, shaped if it carries audio; its type)."""
     lines = event.split(b"\n")
     for i, line in enumerate(lines):
         if not line.startswith(b"data:"):
@@ -353,28 +395,34 @@ def _level_sse_event(event: bytes, leveller: Leveller, fmt: str) -> tuple[bytes,
         try:
             payload = json.loads(line[5:])
         except ValueError:
-            return event, False
+            return event, None
         kind = payload.get("type")
         if kind == "speech.audio.delta" and payload.get("response_format", "pcm") == "pcm":
             audio = base64.b64decode(payload.get("audio") or "")
-            payload["audio"] = base64.b64encode(leveller.process(audio)).decode("ascii")
+            payload["audio"] = base64.b64encode(shaper.process(audio)).decode("ascii")
             payload["response_format"] = fmt
             lines[i] = b"data: " + json.dumps(payload, separators=(",", ":")).encode()
-            return b"\n".join(lines), True
-    return event, False
+            return b"\n".join(lines), kind
+        return event, kind
+    return event, None
 
 
 @router.post("/v1/audio/speech/batch")
 async def speech_batch(request: Request):
-    """Every item levelled on its own, each asked for as wav for the same reason
+    """Every item shaped on its own, each asked for as wav for the same reason
     as _speech_once."""
     body = await _parse(request)
     if isinstance(body, JSONResponse):
         return body
     items = body.get("items")
     wanted: list[str] = []
+    speeds: list[float] = []
     if isinstance(items, list):
         default = body.get("response_format") or "wav"
+        items = [dict(item) if isinstance(item, dict) else item for item in items]
+        default_speed = _take_speed(body)
+        speeds = [_take_speed(item) if isinstance(item, dict) and item.get("speed") is not None
+                  else default_speed for item in items]
         body = {**body, "response_format": "wav",
                 "items": [{**item, "response_format": "wav"} if isinstance(item, dict) else item
                           for item in items]}
@@ -395,9 +443,11 @@ async def speech_batch(request: Request):
     for item in result.get("results", []):
         if item.get("status") != "success" or not item.get("audio_data"):
             continue
-        fmt = wanted[item["index"]] if 0 <= item.get("index", -1) < len(wanted) else "wav"
+        known = 0 <= item.get("index", -1) < len(wanted)
+        fmt = wanted[item["index"]] if known else "wav"
+        speed = speeds[item["index"]] if known else 1.0
         wav = base64.b64decode(item["audio_data"])
-        item["audio_data"] = base64.b64encode(level_file(wav, "wav", fmt)).decode("ascii")
+        item["audio_data"] = base64.b64encode(level_file(wav, "wav", fmt, speed=speed)).decode("ascii")
         item["media_type"] = media_type(fmt)
     return JSONResponse(result, headers=_relayed(reply))
 
@@ -408,7 +458,7 @@ async def speech_batch(request: Request):
 
 @router.websocket("/v1/audio/speech/stream")
 async def speech_ws(websocket: WebSocket):
-    """Relay the session both ways, levelling audio on the way out.
+    """Relay the session both ways, shaping audio on the way out.
 
     One Leveller for the whole connection, not one per flush: the engine
     synthesises every input.done as a separate request, and carrying the level
@@ -430,7 +480,18 @@ async def speech_ws(websocket: WebSocket):
     await websocket.accept()
 
     leveller = Leveller()
-    state = {"format": "wav", "sent": 0}
+    # speed is the session's, from its latest config; shaper is the utterance's.
+    state = {"format": "wav", "sent": 0, "speed": 1.0, "shaper": Shaper(leveller=leveller)}
+
+    def take_config_speed(text: str) -> str:
+        try:
+            message = json.loads(text)
+        except ValueError:
+            return text
+        if not isinstance(message, dict) or message.get("type") != "session.config":
+            return text
+        state["speed"] = _take_speed(message)
+        return json.dumps(message)
 
     async def client_to_engine():
         while True:
@@ -438,7 +499,7 @@ async def speech_ws(websocket: WebSocket):
             if message["type"] == "websocket.disconnect":
                 return
             if (text := message.get("text")) is not None:
-                await upstream.send(text)
+                await upstream.send(take_config_speed(text))
             elif (data := message.get("bytes")) is not None:
                 await upstream.send(data)
 
@@ -446,9 +507,10 @@ async def speech_ws(websocket: WebSocket):
         async for message in upstream:
             if isinstance(message, bytes):
                 if state["format"] == "pcm":
-                    message = leveller.process(message)
+                    message = state["shaper"].process(message)
                 else:
-                    message = level_file(message, state["format"], leveller=leveller)
+                    message = level_file(message, state["format"], leveller=leveller,
+                                         speed=state["speed"])
                 state["sent"] += len(message)
                 await websocket.send_bytes(message)
                 continue
@@ -462,12 +524,16 @@ async def speech_ws(websocket: WebSocket):
             if kind == "audio.start":
                 state["format"] = event.get("format") or "wav"
                 state["sent"] = 0
+                state["shaper"] = Shaper(state["speed"], leveller)
             elif kind == "audio.chunk" and event.get("audio_b64"):
                 audio = leveller.process(base64.b64decode(event["audio_b64"]))
                 event["audio_b64"] = base64.b64encode(audio).decode("ascii")
                 state["sent"] += len(audio)
                 message = json.dumps(event)
             elif kind == "audio.done" and "total_bytes" in event:
+                if tail := state["shaper"].flush():
+                    state["sent"] += len(tail)
+                    await websocket.send_bytes(tail)
                 # Re-encoding changes file sizes, so report what was sent.
                 event["total_bytes"] = state["sent"]
                 message = json.dumps(event)

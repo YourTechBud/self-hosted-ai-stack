@@ -10,7 +10,7 @@ RUN pip install --no-cache-dir \
         "soundfile==0.13.1"
 
 WORKDIR /app
-COPY app.py speech.py ./
+COPY app.py speech.py stretch.py ./
 
 # 8000 to match the engines.
 CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000", "--log-level", "warning"]
